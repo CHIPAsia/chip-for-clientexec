@@ -103,10 +103,12 @@ class PluginChip extends GatewayPlugin
     $chip = ChipApi::get_instance($secret_key, $brand_id);
 
     $purchase = $chip->get_payment($transactionId);
-    if (!is_array($purchase) || !isset($purchase['status']) || $purchase['status'] !== 'paid') {
+    $refundable_statuses = array('paid', 'cleared', 'settled', 'refunded');
+    if (!is_array($purchase) || !isset($purchase['status'])
+      || !in_array($purchase['status'], $refundable_statuses, true)) {
       CE_Lib::log(4, array(
         'status' => 'error',
-        'message' => 'Unable to verify a paid CHIP purchase for the refund',
+        'message' => 'Unable to verify a refundable CHIP purchase for the refund',
         'rawdata' => json_encode($purchase),
         'transid' => $transactionId,
       ));
@@ -119,7 +121,8 @@ class PluginChip extends GatewayPlugin
     $available_sen = 0;
     if (isset($purchase['refundable_amount'])) {
       $available_sen = (int)$purchase['refundable_amount'];
-    } elseif (isset($purchase['payment']['amount'])) {
+    } elseif (in_array($purchase['status'], array('paid', 'cleared', 'settled'), true)
+      && isset($purchase['payment']['amount'])) {
       $available_sen = (int)$purchase['payment']['amount'];
     }
 
@@ -139,6 +142,20 @@ class PluginChip extends GatewayPlugin
 
     $result = $chip->refund_payment($transactionId, array('amount' => $requested_sen));
 
+    if (is_array($result) && isset($result['status']) && $result['status'] === 'pending_refund') {
+      $refund_id = isset($result['id']) ? $result['id'] : $transactionId;
+      $message = $this->user->lang("CHIP refund is pending. Do not retry; check the CHIP Merchant Portal for completion.");
+
+      CE_Lib::log(4, array(
+        'status' => 'pending',
+        'rawdata' => json_encode($result),
+        'transid' => $refund_id,
+      ));
+
+      $cPlugin->PaymentPending($message, $refund_id);
+      return $message;
+    }
+
     if (!is_array($result) || !array_key_exists('id', $result) || !isset($result['status']) || $result['status'] != 'success') {
       $status = is_array($result) && isset($result['status']) ? $result['status'] : 'unknown';
 
@@ -153,16 +170,17 @@ class PluginChip extends GatewayPlugin
       return $error;
     } else {
       $refund_id = $result['id'];
+      $fee_amount = isset($result['payment']['fee_amount']) ? $result['payment']['fee_amount'] : 0;
 
       CE_Lib::log(4, array(
         'status' => 'success',
         'rawdata' => json_encode($result),
         'transid' => $refund_id,
-        'fees' => number_format($result['payment']['fee_amount'] / 100, 2, '.', ''),
+        'fees' => number_format($fee_amount / 100, 2, '.', ''),
       ));
 
-      $chip_refund_amount = number_format($result['payment']['amount'] / 100, 2, '.', '');
       $returned_sen = isset($result['payment']['amount']) ? (int)$result['payment']['amount'] : 0;
+      $chip_refund_amount = number_format($returned_sen / 100, 2, '.', '');
 
       if ($returned_sen !== $requested_sen) {
         CE_Lib::log(4, array(

@@ -111,9 +111,7 @@ they have closed as not actionable.
   - I6 Invoice processing acquires a per-invoice database lock before reading or writing payment
     state, aborts with 503 when `GET_LOCK` does not return 1, and releases with `RELEASE_LOCK`
     in a `finally` block. Enforced: `PluginChipCallback.php` `processCallback`, `lock`, `unlock`.
-  - I7 Processing stops unless the base callback check confirms the gateway is enabled or still
-    assigned, and a purchase already recorded via `TransExists` is not accepted again. Enforced:
-    `PluginChipCallback.php` `processCallback`, `Plugin::TransExists`.
+  - I7 Processing stops unless the base callback check confirms the gateway is enabled or still assigned. Enforced: `PluginChipCallback.php` `processCallback`.
 - sinks: `Plugin::PaymentAccepted` marking the invoice paid; billing transaction log;
   invoice row state.
 
@@ -126,8 +124,8 @@ they have closed as not actionable.
   - I1 `invoice_number` is coerced to an absolute integer before any database or billing use.
     Enforced: `PluginChipCallback.php` `handle_redirect`.
   - I2 The invoice is credited only after the plugin re-reads the stored purchase ID from CHIP
-    with merchant credentials and observes `status` equal to `paid`; the query string cannot
-    supply a purchase ID or amount. Enforced: `PluginChipCallback.php` `handle_redirect`.
+    with merchant credentials and observes `status` equal to `paid`, `cleared`, or `settled`;
+    the query string cannot supply a purchase ID or amount. Enforced: `PluginChipCallback.php` `handle_redirect`.
   - I3 An already-paid invoice short-circuits to the success URL without a new payment record.
     Enforced: `PluginChipCallback.php` `handle_redirect`, `Invoice::isPaid`.
   - I4 The transaction lookup binds `invoice_number` as a query parameter. Enforced:
@@ -137,10 +135,7 @@ they have closed as not actionable.
   - I6 The per-invoice lock is acquired (aborting with 503 on a failed acquisition) before
     invoice state is read or credited and released in a `finally` block. Enforced:
     `PluginChipCallback.php` `handle_redirect`, `lock`, `unlock`.
-  - I7 Processing stops unless the base callback check confirms the gateway is enabled or still
-    assigned, and a purchase already recorded via `TransExists` redirects to the success page
-    without recording again. Enforced: `PluginChipCallback.php` `processCallback`,
-    `handle_redirect`, `Plugin::TransExists`.
+  - I7 Processing stops unless the base callback check confirms the gateway is enabled or still assigned. Enforced: `PluginChipCallback.php` `processCallback`.
 - sinks: `Plugin::PaymentAccepted`; `Location` headers built from the configured software URL
   and an integer invoice ID; billing log.
 
@@ -168,8 +163,9 @@ they have closed as not actionable.
   - I1 The refund targets only the transaction ID given by Clientexec's billing flow, using
     the merchant's configured credentials. Enforced: `PluginChip.php` `credit`.
   - I2 The requested refund amount is converted to minor units, checked against the gateway
-    purchase's remaining refundable amount, and sent as the refund `amount`. Enforced:
-    `PluginChip.php` `credit`.
+    purchase's remaining refundable amount, and sent as the refund `amount`; refundable purchase
+    states are `paid`, `cleared`, `settled` and `refunded`, while a `pending_refund` response is
+    recorded as pending rather than rejected. Enforced: `PluginChip.php` `credit`.
   - I3 A refund is recorded as accepted only when the gateway response contains an `id` and
     `status` equal to `success`, the recorded amount is the response's `payment.amount`, and a
     response amount differing from the requested amount is logged as a warning. Enforced:

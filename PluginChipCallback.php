@@ -68,11 +68,6 @@ class PluginChipCallback extends PluginCallback
 
         $cPlugin = new Plugin($invoice_number, 'chip', $this->user);
 
-        if ($cPlugin->TransExists($purchase_id)) {
-          CE_Lib::log(4, "CHIP: Purchase ID: {$purchase_id} already recorded for invoice #{$invoice_number}, ignoring");
-          return;
-        }
-
         $cPlugin->setTransactionID($purchase_id);
         $cPlugin->setAmount($paid_amount);
         $cPlugin->setAction('charge'); // charge or refund
@@ -127,13 +122,8 @@ class PluginChipCallback extends PluginCallback
       $chip = ChipApi::get_instance($secret_key, $brand_id);
       $purchase = $chip->get_payment($purchase_id);
 
-      if (is_array($purchase) && isset($purchase['status']) && $purchase['status'] == 'paid') {
-        if ($cPlugin->TransExists($purchase_id)) {
-          CE_Lib::log(4, "CHIP: Purchase ID: {$purchase_id} already recorded for invoice #{$invoice_number}, ignoring");
-          header('Location:' . $invoiceviewURLSuccess);
-          return;
-        }
-
+      if (is_array($purchase) && isset($purchase['status'])
+        && in_array($purchase['status'], array('paid', 'cleared', 'settled'), true)) {
         $paid_amount = number_format($purchase['payment']['amount'] / 100, 2, '.', '');
         $cPlugin->setTransactionID($purchase['id']);
         $cPlugin->setAmount($paid_amount);
