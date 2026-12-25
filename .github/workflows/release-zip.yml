@@ -6,22 +6,39 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: Release tag to rebuild plugins.zip for
+        description: Existing release tag to rebuild plugins.zip for (for example 1.0.1)
         required: true
         type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-zip-${{ github.event.release.tag_name || inputs.tag_name }}
+  cancel-in-progress: false
+
 jobs:
   build-and-upload:
     name: Build and upload plugins.zip
     runs-on: ubuntu-latest
     steps:
+      - name: Validate release tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::invalid release tag: $TAG_NAME"
+            exit 1
+          fi
+          gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null
+
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.release.tag_name || inputs.tag_name }}
+          persist-credentials: false
 
       - name: Set up PHP
         uses: shivammathur/setup-php@5f1304b0609e3fa262f44beac993bd4bafd5ce26 # v2
@@ -31,18 +48,41 @@ jobs:
 
       - name: Lint and test
         run: |
-          find . -path ./tests -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
-          php tests/security-audit-test.php
+          set -euo pipefail
+          mapfile -d '' files < <(find . -name '*.php' -print0)
+          for file in "${files[@]}"; do
+            php -l "$file"
+          done
+          if [ -f tests/security-audit-test.php ]; then
+            php tests/security-audit-test.php
+          fi
 
-      - name: Build clean plugins zip
+      - name: Build and verify clean plugins zip
         run: |
+          set -euo pipefail
+          rm -rf dist plugins.zip
           mkdir -p dist/plugins/gateways/chip
           git archive --format=tar HEAD | tar -x -C dist/plugins/gateways/chip
+          # Explicit cleanup keeps older tags without export-ignore rules clean too.
+          rm -rf dist/plugins/gateways/chip/.github \
+                 dist/plugins/gateways/chip/tests \
+                 dist/plugins/gateways/chip/.gitignore \
+                 dist/plugins/gateways/chip/.gitattributes \
+                 dist/plugins/gateways/chip/.vscode \
+                 dist/plugins/gateways/chip/THREAT-MODEL.md
+          for required in PluginChip.php PluginChipCallback.php callback.php class.chip.api.php assets/logo.svg; do
+            test -f "dist/plugins/gateways/chip/$required"
+          done
+          if [ -n "$(find dist/plugins/gateways/chip -name '.DS_Store' -o -name '.git' -o -name '*.zip')" ]; then
+            echo "::error::unexpected development artifact in plugin package"
+            exit 1
+          fi
           ( cd dist && zip -qr ../plugins.zip plugins )
+          unzip -t plugins.zip
           unzip -l plugins.zip
 
       - name: Upload release asset
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
-        run: gh release upload "$TAG_NAME" plugins.zip --clobber
+        run: gh release upload "$TAG_NAME" plugins.zip --repo "$GITHUB_REPOSITORY" --clobber

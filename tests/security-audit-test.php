@@ -4,9 +4,29 @@
  * Run with: php tests/security-audit-test.php
  */
 
-$tmp = sys_get_temp_dir() . '/clientexec-chip-tests-' . getmypid();
-@mkdir("$tmp/modules/admin/models", 0777, true);
-@mkdir("$tmp/modules/billing/models", 0777, true);
+$tmp = rtrim(sys_get_temp_dir(), '/') . '/clientexec-chip-tests-' . bin2hex(random_bytes(8));
+if (!mkdir("$tmp/modules/admin/models", 0700, true) || !mkdir("$tmp/modules/billing/models", 0700, true)) {
+    fwrite(STDERR, "could not create temporary test directory\n");
+    exit(1);
+}
+function cleanup_tmp($dir) {
+    if (!is_dir($dir)) {
+        return;
+    }
+    $items = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($items as $item) {
+        if ($item->isDir()) {
+            @rmdir($item->getPathname());
+        } else {
+            @unlink($item->getPathname());
+        }
+    }
+    @rmdir($dir);
+}
+register_shutdown_function('cleanup_tmp', $tmp);
 
 file_put_contents("$tmp/modules/admin/models/PluginCallback.php", "<?php class PluginCallback { protected \$db; protected \$user; protected \$settings; }\n");
 file_put_contents("$tmp/modules/admin/models/GatewayPlugin.php", "<?php class GatewayPlugin { protected \$user; }\n");
@@ -25,7 +45,11 @@ $GLOBALS['refund_calls'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
 $GLOBALS['stub_refund_result'] = array('id' => 'rf1', 'status' => 'success', 'payment' => array('amount' => 500, 'fee_amount' => 0));
 
-class CE_Lib { public static function log($l, $m) {} public static function getSoftwareURL() { return 'https://ce.test'; } }
+class CE_Lib {
+    public static $logs = array();
+    public static function log($l, $m) { self::$logs[] = $m; }
+    public static function getSoftwareURL() { return 'https://ce.test'; }
+}
 class Stub_User { public function lang($s) { return $s; } }
 class ChipApi {
     public static function get_instance($k, $b) { return new self(); }
@@ -98,6 +122,18 @@ check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'settled purchase
 
 credit_with($p, array('purchase' => array('status' => 'refunded', 'refundable_amount' => 500)));
 check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'refunded purchase with remaining amount is refundable');
+
+CE_Lib::$logs = array();
+credit_with($p, array('result' => array('payment' => array('amount' => 100, 'fee_amount' => 0))));
+check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'requested amount is still sent on a gateway amount mismatch');
+check('1.00' === (Plugin::$last->accepted[0] ?? null), 'gateway-returned amount is recorded');
+$warning = false;
+foreach (CE_Lib::$logs as $log) {
+    if (is_array($log) && isset($log['message']) && strpos($log['message'], 'differs') !== false) {
+        $warning = true;
+    }
+}
+check($warning, 'a refund amount mismatch is logged as a warning');
 
 $GLOBALS['refund_calls'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);

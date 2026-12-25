@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up PHP ${{ matrix.php-version }}
         uses: shivammathur/setup-php@5f1304b0609e3fa262f44beac993bd4bafd5ce26 # v2
@@ -32,9 +34,13 @@ jobs:
           php-version: ${{ matrix.php-version }}
           coverage: none
 
-      - name: Lint plugin PHP files
+      - name: Lint PHP files
         run: |
-          find . -path ./tests -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
+          set -euo pipefail
+          mapfile -d '' files < <(find . -name '*.php' -print0)
+          for file in "${files[@]}"; do
+            php -l "$file"
+          done
 
       - name: Run security audit tests
         run: php tests/security-audit-test.php

@@ -65,8 +65,10 @@ they have closed as not actionable.
   outbound request in which it appears.
 - V4 A finding about outbound requests shows the constructed URL or body and the configured
   destination host.
-- V5 This repository has no automated tests or harness. Do not claim test output; unit and
-  diff review validate by reading code, and the six-phase audit validates inside its sandbox.
+- V5 The repository has a standalone stub-based test suite (`tests/security-audit-test.php`)
+  and CI workflow, but the tests do not run Clientexec core; findings are still validated by
+  reading the named handlers and their callees. Claim test output only for the stubbed behavior
+  the test actually covers.
 
 ## Surfaces
 ### S1 Checkout initiation
