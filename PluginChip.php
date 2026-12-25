@@ -85,29 +85,112 @@ class PluginChip extends GatewayPlugin
     $brand_id = $params['plugin_chip_Brand ID'];
     $secret_key = $params['plugin_chip_Secret Key'];
 
-    $chip = ChipApi::get_instance($secret_key, $brand_id);
-    $result = $chip->refund_payment($transactionId, []);
+    $requested_amount = isset($params['invoiceTotal']) ? (float)$params['invoiceTotal'] : 0;
+    $requested_sen = (int)round($requested_amount * 100);
 
-    if (!array_key_exists('id', $result) or $result['status'] != 'success') {
+    if ($requested_sen <= 0) {
+      CE_Lib::log(4, array(
+        'status' => 'error',
+        'message' => 'Invalid refund amount',
+        'transid' => $transactionId,
+      ));
+
+      $error = $this->user->lang("There was an error performing this operation.") . " Invalid refund amount.";
+      $cPlugin->PaymentRejected($error);
+      return $error;
+    }
+
+    $chip = ChipApi::get_instance($secret_key, $brand_id);
+
+    $purchase = $chip->get_payment($transactionId);
+    $refundable_statuses = array('paid', 'cleared', 'settled', 'refunded');
+    if (!is_array($purchase) || !isset($purchase['status'])
+      || !in_array($purchase['status'], $refundable_statuses, true)) {
+      CE_Lib::log(4, array(
+        'status' => 'error',
+        'message' => 'Unable to verify a refundable CHIP purchase for the refund',
+        'rawdata' => json_encode($purchase),
+        'transid' => $transactionId,
+      ));
+
+      $error = $this->user->lang("There was an error performing this operation.") . " Unable to verify the payment.";
+      $cPlugin->PaymentRejected($error);
+      return $error;
+    }
+
+    $available_sen = 0;
+    if (isset($purchase['refundable_amount'])) {
+      $available_sen = (int)$purchase['refundable_amount'];
+    } elseif (in_array($purchase['status'], array('paid', 'cleared', 'settled'), true)
+      && isset($purchase['payment']['amount'])) {
+      $available_sen = (int)$purchase['payment']['amount'];
+    }
+
+    if ($available_sen <= 0 || $requested_sen > $available_sen) {
+      CE_Lib::log(4, array(
+        'status' => 'error',
+        'message' => 'Refund amount exceeds the remaining refundable amount',
+        'requested' => $requested_sen,
+        'available' => $available_sen,
+        'transid' => $transactionId,
+      ));
+
+      $error = $this->user->lang("There was an error performing this operation.") . " Refund amount exceeds the refundable amount.";
+      $cPlugin->PaymentRejected($error);
+      return $error;
+    }
+
+    $result = $chip->refund_payment($transactionId, array('amount' => $requested_sen));
+
+    if (is_array($result) && isset($result['status']) && $result['status'] === 'pending_refund') {
+      $refund_id = isset($result['id']) ? $result['id'] : $transactionId;
+      $message = $this->user->lang("CHIP refund is pending. Do not retry; check the CHIP Merchant Portal for completion.");
+
+      CE_Lib::log(4, array(
+        'status' => 'pending',
+        'rawdata' => json_encode($result),
+        'transid' => $refund_id,
+      ));
+
+      $cPlugin->PaymentPending($message, $refund_id);
+      return $message;
+    }
+
+    if (!is_array($result) || !array_key_exists('id', $result) || !isset($result['status']) || $result['status'] != 'success') {
+      $status = is_array($result) && isset($result['status']) ? $result['status'] : 'unknown';
+
       CE_Lib::log(4, array(
         'status' => 'error',
         'rawdata' => json_encode($result),
         'transid' => $transactionId,
       ));
 
-      $cPlugin->PaymentRejected($this->user->lang("There was an error performing this operation.") . " " . $result['status']);
-      return $this->user->lang("There was an error performing this operation.") . " " . $result['status'];
+      $error = $this->user->lang("There was an error performing this operation.") . " " . $status;
+      $cPlugin->PaymentRejected($error);
+      return $error;
     } else {
       $refund_id = $result['id'];
+      $fee_amount = isset($result['payment']['fee_amount']) ? $result['payment']['fee_amount'] : 0;
 
       CE_Lib::log(4, array(
         'status' => 'success',
         'rawdata' => json_encode($result),
         'transid' => $refund_id,
-        'fees' => number_format($result['payment']['fee_amount'] / 100, 2, '.', ''),
+        'fees' => number_format($fee_amount / 100, 2, '.', ''),
       ));
 
-      $chip_refund_amount = number_format($result['payment']['amount'] / 100, 2, '.', '');
+      $returned_sen = isset($result['payment']['amount']) ? (int)$result['payment']['amount'] : 0;
+      $chip_refund_amount = number_format($returned_sen / 100, 2, '.', '');
+
+      if ($returned_sen !== $requested_sen) {
+        CE_Lib::log(4, array(
+          'status' => 'warning',
+          'message' => 'CHIP refund amount differs from the requested amount',
+          'requested' => $requested_sen,
+          'returned' => $returned_sen,
+          'transid' => $refund_id,
+        ));
+      }
 
       $cPlugin->PaymentAccepted($chip_refund_amount, "CHIP refund of RM {$chip_refund_amount} was successfully processed. Refund ID: {$refund_id}", $result['id']);
       return array('AMOUNT' => $chip_refund_amount);
