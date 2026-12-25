@@ -180,6 +180,16 @@ class PluginChip extends GatewayPlugin
       ));
 
       $returned_sen = isset($result['payment']['amount']) ? (int)$result['payment']['amount'] : 0;
+      if ($returned_sen <= 0) {
+        CE_Lib::log(4, array(
+          'status' => 'warning',
+          'message' => 'CHIP refund response did not include the refunded amount; recording the requested amount',
+          'requested' => $requested_sen,
+          'transid' => $refund_id,
+        ));
+        $returned_sen = $requested_sen;
+      }
+
       $chip_refund_amount = number_format($returned_sen / 100, 2, '.', '');
 
       if ($returned_sen !== $requested_sen) {
@@ -191,6 +201,9 @@ class PluginChip extends GatewayPlugin
           'transid' => $refund_id,
         ));
       }
+
+      // Keep the recorded transaction amount in line with the accepted refund.
+      $cPlugin->setAmount($chip_refund_amount);
 
       $cPlugin->PaymentAccepted($chip_refund_amount, "CHIP refund of RM {$chip_refund_amount} was successfully processed. Refund ID: {$refund_id}", $result['id']);
       return array('AMOUNT' => $chip_refund_amount);

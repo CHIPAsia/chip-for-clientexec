@@ -11,16 +11,20 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
+# Runs for the same tag are serialized: a second run waits for the one in
+# progress instead of cancelling an upload that has already started.
 concurrency:
   group: release-zip-${{ github.event.release.tag_name || inputs.tag_name }}
   cancel-in-progress: false
 
 jobs:
-  build-and-upload:
-    name: Build and upload plugins.zip
+  build:
+    name: Lint, test and verify plugins.zip
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Validate release tag
         env:
@@ -46,7 +50,19 @@ jobs:
           php-version: '8.4'
           coverage: none
 
+      - name: Verify tag commit is on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --unshallow origin '+refs/heads/main:refs/remotes/origin/main'
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::tag commit $(git rev-parse HEAD) is not on main"
+            exit 1
+          fi
+          echo "Release asset built from $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Lint and test
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
         run: |
           set -euo pipefail
           mapfile -d '' files < <(find . -name '*.php' -print0)
@@ -55,6 +71,11 @@ jobs:
           done
           if [ -f tests/security-audit-test.php ]; then
             php tests/security-audit-test.php
+          elif [ "$TAG_NAME" = "1.0.0" ]; then
+            echo "tests/security-audit-test.php predates tag $TAG_NAME; skipping tests"
+          else
+            echo "::error::tests/security-audit-test.php is missing from tag $TAG_NAME"
+            exit 1
           fi
 
       - name: Build and verify clean plugins zip
@@ -73,13 +94,52 @@ jobs:
           for required in PluginChip.php PluginChipCallback.php callback.php class.chip.api.php assets/logo.svg; do
             test -f "dist/plugins/gateways/chip/$required"
           done
-          if [ -n "$(find dist/plugins/gateways/chip -name '.DS_Store' -o -name '.git' -o -name '*.zip')" ]; then
+          if [ -n "$(find dist/plugins/gateways/chip \( -name '.*' -o -name '*.zip' -o -name 'tests' -o -name 'THREAT-MODEL.md' \) -print)" ]; then
             echo "::error::unexpected development artifact in plugin package"
             exit 1
           fi
           ( cd dist && zip -qr ../plugins.zip plugins )
           unzip -t plugins.zip
           unzip -l plugins.zip
+
+  upload:
+    name: Upload plugins.zip
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Only packaging steps run here: no tag-controlled code executes in the job
+      # that holds the write token.
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag_name }}
+          persist-credentials: false
+
+      - name: Build and verify clean plugins zip
+        run: |
+          set -euo pipefail
+          rm -rf dist plugins.zip
+          mkdir -p dist/plugins/gateways/chip
+          git archive --format=tar HEAD | tar -x -C dist/plugins/gateways/chip
+          # Explicit cleanup keeps older tags without export-ignore rules clean too.
+          rm -rf dist/plugins/gateways/chip/.github \
+                 dist/plugins/gateways/chip/tests \
+                 dist/plugins/gateways/chip/.gitignore \
+                 dist/plugins/gateways/chip/.gitattributes \
+                 dist/plugins/gateways/chip/.vscode \
+                 dist/plugins/gateways/chip/THREAT-MODEL.md
+          for required in PluginChip.php PluginChipCallback.php callback.php class.chip.api.php assets/logo.svg; do
+            test -f "dist/plugins/gateways/chip/$required"
+          done
+          if [ -n "$(find dist/plugins/gateways/chip \( -name '.*' -o -name '*.zip' -o -name 'tests' -o -name 'THREAT-MODEL.md' \) -print)" ]; then
+            echo "::error::unexpected development artifact in plugin package"
+            exit 1
+          fi
+          ( cd dist && zip -qr ../plugins.zip plugins )
+          unzip -t plugins.zip
+          echo "Uploading release asset built from $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release asset
         env:

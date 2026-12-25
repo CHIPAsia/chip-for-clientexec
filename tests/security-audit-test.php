@@ -31,7 +31,7 @@ register_shutdown_function('cleanup_tmp', $tmp);
 file_put_contents("$tmp/modules/admin/models/PluginCallback.php", "<?php class PluginCallback { protected \$db; protected \$user; protected \$settings; }\n");
 file_put_contents("$tmp/modules/admin/models/GatewayPlugin.php", "<?php class GatewayPlugin { protected \$user; }\n");
 file_put_contents("$tmp/modules/billing/models/Invoice.php", "<?php class Invoice { public function __construct(\$i) {} public function isPaid() { return false; } }\n");
-file_put_contents("$tmp/modules/billing/models/class.gateway.plugin.php", "<?php class Plugin { public static \$last = null; public \$accepted = null; public \$rejected = null; public \$pending = null; public function __construct(\$i, \$g, \$u) { self::\$last = \$this; } public function GetPluginVariable(\$k) { return 'x'; } public function setTransactionID(\$id) {} public function setAmount(\$a) {} public function setAction(\$a) {} public function PaymentAccepted(\$a, \$m, \$id = null) { \$this->accepted = array(\$a, \$m, \$id); } public function PaymentRejected(\$m) { \$this->rejected = \$m; } public function PaymentPending(\$m, \$id = '') { \$this->pending = array(\$m, \$id); } }\n");
+file_put_contents("$tmp/modules/billing/models/class.gateway.plugin.php", "<?php class Plugin { public static \$last = null; public \$accepted = null; public \$rejected = null; public \$pending = null; public function __construct(\$i, \$g, \$u) { self::\$last = \$this; } public function GetPluginVariable(\$k) { return 'x'; } public function setTransactionID(\$id) {} public \$amounts = array(); public function setAmount(\$a) { \$this->amounts[] = \$a; } public function setAction(\$a) {} public function PaymentAccepted(\$a, \$m, \$id = null) { \$this->accepted = array(\$a, \$m, \$id); } public function PaymentRejected(\$m) { \$this->rejected = \$m; } public function PaymentPending(\$m, \$id = '') { \$this->pending = array(\$m, \$id); } }\n");
 
 $tmpPlugin = "$tmp/PluginChip-test.php";
 $src = file_get_contents(dirname(__DIR__) . '/PluginChip.php');
@@ -127,6 +127,7 @@ CE_Lib::$logs = array();
 credit_with($p, array('result' => array('payment' => array('amount' => 100, 'fee_amount' => 0))));
 check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'requested amount is still sent on a gateway amount mismatch');
 check('1.00' === (Plugin::$last->accepted[0] ?? null), 'gateway-returned amount is recorded');
+check('1.00' === (end(Plugin::$last->amounts) ?: null), 'recorded transaction amount matches the gateway-returned amount');
 $warning = false;
 foreach (CE_Lib::$logs as $log) {
     if (is_array($log) && isset($log['message']) && strpos($log['message'], 'differs') !== false) {
@@ -134,6 +135,21 @@ foreach (CE_Lib::$logs as $log) {
     }
 }
 check($warning, 'a refund amount mismatch is logged as a warning');
+
+CE_Lib::$logs = array();
+$GLOBALS['refund_calls'] = array();
+$GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
+$GLOBALS['stub_refund_result'] = array('id' => 'rf9', 'status' => 'success');
+$p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
+check('5.00' === (Plugin::$last->accepted[0] ?? null), 'requested amount is recorded when the gateway response has no payment amount');
+check('5.00' === (end(Plugin::$last->amounts) ?: null), 'recorded transaction amount matches the requested amount when payment amount is missing');
+$warning = false;
+foreach (CE_Lib::$logs as $log) {
+    if (is_array($log) && isset($log['message']) && strpos($log['message'], 'did not include the refunded amount') !== false) {
+        $warning = true;
+    }
+}
+check($warning, 'a refund response without a payment amount is logged as a warning');
 
 $GLOBALS['refund_calls'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
