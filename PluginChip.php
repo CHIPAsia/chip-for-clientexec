@@ -77,6 +77,8 @@ class PluginChip extends GatewayPlugin
   public function credit($params)
   {
     $cPlugin = new Plugin($params['invoiceNumber'], 'chip', $this->user);
+    // Pending and rejected records carry the requested amount; an accepted refund
+    // overwrites it with the gateway-confirmed refunded amount before recording.
     $cPlugin->setAmount($params['invoiceTotal']);
 
     $cPlugin->setAction('refund');
@@ -179,15 +181,52 @@ class PluginChip extends GatewayPlugin
         'fees' => number_format($fee_amount / 100, 2, '.', ''),
       ));
 
-      $returned_sen = isset($result['payment']['amount']) ? (int)$result['payment']['amount'] : 0;
-      if ($returned_sen <= 0) {
+      // Only record an amount the gateway actually confirms. The refund response
+      // normally reports it as payment.amount (some report a top-level amount);
+      // when it reports nothing usable, confirm the refunded amount by re-reading
+      // the purchase and comparing the remaining refundable_amount instead.
+      $reported_raw = null;
+      if (isset($result['payment']['amount'])) {
+        $reported_raw = $result['payment']['amount'];
+      } elseif (isset($result['amount'])) {
+        $reported_raw = $result['amount'];
+      }
+
+      $returned_sen = null;
+      if ($reported_raw !== null && (int)$reported_raw > 0) {
+        $returned_sen = (int)$reported_raw;
+      } elseif ($reported_raw !== null) {
         CE_Lib::log(4, array(
           'status' => 'warning',
-          'message' => 'CHIP refund response did not include the refunded amount; recording the requested amount',
+          'message' => 'CHIP refund response reported a non-positive refunded amount',
+          'reported' => $reported_raw,
           'requested' => $requested_sen,
           'transid' => $refund_id,
         ));
-        $returned_sen = $requested_sen;
+      }
+
+      if ($returned_sen === null) {
+        $after = $chip->get_payment($transactionId);
+        if (is_array($after) && isset($after['refundable_amount'])) {
+          $decrease_sen = $available_sen - (int)$after['refundable_amount'];
+          if ($decrease_sen > 0) {
+            $returned_sen = $decrease_sen;
+          }
+        }
+      }
+
+      if ($returned_sen === null || $returned_sen <= 0) {
+        CE_Lib::log(4, array(
+          'status' => 'warning',
+          'message' => 'CHIP refund succeeded but the refunded amount could not be confirmed; recording as pending',
+          'rawdata' => json_encode($result),
+          'requested' => $requested_sen,
+          'transid' => $refund_id,
+        ));
+
+        $message = $this->user->lang("CHIP refund was processed but the refunded amount could not be confirmed. Do not retry; check the CHIP Merchant Portal and reconcile the refund.");
+        $cPlugin->PaymentPending($message, $refund_id);
+        return $message;
       }
 
       $chip_refund_amount = number_format($returned_sen / 100, 2, '.', '');

@@ -53,7 +53,7 @@ class CE_Lib {
 class Stub_User { public function lang($s) { return $s; } }
 class ChipApi {
     public static function get_instance($k, $b) { return new self(); }
-    public function get_payment($id) { return $GLOBALS['stub_purchase']; }
+    public function get_payment($id) { if (!empty($GLOBALS['purchase_sequence'])) { return array_shift($GLOBALS['purchase_sequence']); } return $GLOBALS['stub_purchase']; }
     public function refund_payment($id, $params) { $GLOBALS['refund_calls'][] = $params; return $GLOBALS['stub_refund_result']; }
 }
 
@@ -97,6 +97,7 @@ $u->setValue($p, new Stub_User());
 
 function credit_with(PluginChip $p, array $overrides = array()) {
     $GLOBALS['refund_calls'] = array();
+    $GLOBALS['purchase_sequence'] = array();
     $GLOBALS['stub_purchase'] = array_merge(array('status' => 'paid', 'refundable_amount' => 1500), $overrides['purchase'] ?? array());
     $GLOBALS['stub_refund_result'] = array_merge(array('id' => 'rf1', 'status' => 'success', 'payment' => array('amount' => 500, 'fee_amount' => 0)), $overrides['result'] ?? array());
     return $p->credit(array(
@@ -138,18 +139,50 @@ check($warning, 'a refund amount mismatch is logged as a warning');
 
 CE_Lib::$logs = array();
 $GLOBALS['refund_calls'] = array();
+$GLOBALS['purchase_sequence'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
 $GLOBALS['stub_refund_result'] = array('id' => 'rf9', 'status' => 'success');
 $p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
-check('5.00' === (Plugin::$last->accepted[0] ?? null), 'requested amount is recorded when the gateway response has no payment amount');
-check('5.00' === (end(Plugin::$last->amounts) ?: null), 'recorded transaction amount matches the requested amount when payment amount is missing');
+check(null === (Plugin::$last->accepted[0] ?? null), 'refund without a confirmed amount is not accepted');
+check(null !== Plugin::$last->pending && null === Plugin::$last->rejected, 'refund without a confirmed amount is recorded as pending');
 $warning = false;
 foreach (CE_Lib::$logs as $log) {
-    if (is_array($log) && isset($log['message']) && strpos($log['message'], 'did not include the refunded amount') !== false) {
+    if (is_array($log) && isset($log['message']) && strpos($log['message'], 'could not be confirmed') !== false) {
         $warning = true;
     }
 }
-check($warning, 'a refund response without a payment amount is logged as a warning');
+check($warning, 'a refund response without the refunded amount is logged as a warning');
+
+$GLOBALS['refund_calls'] = array();
+$GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
+$GLOBALS['stub_refund_result'] = array('id' => 'rf10', 'status' => 'success', 'amount' => 400);
+$p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
+check('4.00' === (Plugin::$last->accepted[0] ?? null), 'a top-level refund amount is recorded');
+
+CE_Lib::$logs = array();
+$GLOBALS['refund_calls'] = array();
+$GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
+$GLOBALS['stub_refund_result'] = array('id' => 'rf11', 'status' => 'success', 'payment' => array('amount' => 0, 'fee_amount' => 0));
+$p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
+check(null === (Plugin::$last->accepted[0] ?? null), 'a non-positive gateway refund amount is not accepted');
+check(null !== Plugin::$last->pending && null === Plugin::$last->rejected, 'a non-positive gateway refund amount is recorded as pending');
+$warning = false;
+foreach (CE_Lib::$logs as $log) {
+    if (is_array($log) && isset($log['message']) && strpos($log['message'], 'non-positive') !== false && array_key_exists('reported', $log)) {
+        $warning = true;
+    }
+}
+check($warning, 'a non-positive gateway refund amount is logged with the raw value');
+
+$GLOBALS['refund_calls'] = array();
+$GLOBALS['purchase_sequence'] = array(
+    array('status' => 'paid', 'refundable_amount' => 1500),
+    array('status' => 'refunded', 'refundable_amount' => 1000),
+);
+$GLOBALS['stub_refund_result'] = array('id' => 'rf12', 'status' => 'success');
+$p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
+$GLOBALS['purchase_sequence'] = array();
+check('5.00' === (Plugin::$last->accepted[0] ?? null), 'a refund amount missing from the response is confirmed by re-reading refundable_amount');
 
 $GLOBALS['refund_calls'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);

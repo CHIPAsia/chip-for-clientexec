@@ -169,9 +169,12 @@ they have closed as not actionable.
     states are `paid`, `cleared`, `settled` and `refunded`, while a `pending_refund` response is
     recorded as pending rather than rejected. Enforced: `PluginChip.php` `credit`.
   - I3 A refund is recorded as accepted only when the gateway response contains an `id` and
-    `status` equal to `success`, the recorded amount is the response's `payment.amount`, and a
-    response amount differing from the requested amount is logged as a warning. Enforced:
-    `PluginChip.php` `credit`.
+    `status` equal to `success` and the refunded amount is confirmed by the gateway: taken from
+    the response's `payment.amount` (or a top-level `amount`), or otherwise confirmed by
+    re-reading the purchase and comparing the decrease in `refundable_amount`. When neither
+    confirms a positive amount, the refund is recorded as pending for reconciliation and no
+    amount is credited; a confirmed amount differing from the requested amount is logged as a
+    warning. Enforced: `PluginChip.php` `credit`.
   - I4 A rejected refund records `PaymentRejected` and leaves paid state unchanged. Enforced:
     `PluginChip.php` `credit`.
 - sinks: outbound CHIP `POST /purchases/{id}/refund/`; billing refund record; gateway response
