@@ -11,8 +11,7 @@
 
 ### Fixed
 - Refunds of `cleared`, `settled` and partially refunded purchases work again; `pending_refund` responses are recorded as pending with a do-not-retry message instead of rejected.
-- A refund response without a `payment` object no longer raises a warning before recording the result: the administrator-requested amount is recorded (and a warning is logged) instead of RM0.00.
-- Refund transactions now record the same amount that is accepted, even when CHIP reports a different refunded amount.
+- A refund response without a `payment` object no longer raises a warning before recording the result.
 
 ## 1.0.0 - 2024-11-02
 
