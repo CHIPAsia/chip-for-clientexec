@@ -77,8 +77,6 @@ class PluginChip extends GatewayPlugin
   public function credit($params)
   {
     $cPlugin = new Plugin($params['invoiceNumber'], 'chip', $this->user);
-    // Pending and rejected records carry the requested amount; an accepted refund
-    // overwrites it with the gateway-confirmed refunded amount before recording.
     $cPlugin->setAmount($params['invoiceTotal']);
 
     $cPlugin->setAction('refund');
@@ -121,9 +119,7 @@ class PluginChip extends GatewayPlugin
     }
 
     $available_sen = 0;
-    // The refundable_amount delta fallback below is only meaningful when both reads carry it.
-    $had_refundable_amount = isset($purchase['refundable_amount']);
-    if ($had_refundable_amount) {
+    if (isset($purchase['refundable_amount'])) {
       $available_sen = (int)$purchase['refundable_amount'];
     } elseif (in_array($purchase['status'], array('paid', 'cleared', 'settled'), true)
       && isset($purchase['payment']['amount'])) {
@@ -146,24 +142,7 @@ class PluginChip extends GatewayPlugin
 
     $result = $chip->refund_payment($transactionId, array('amount' => $requested_sen));
 
-    // A null result means the API call did not return a usable response (transport
-    // failure, unparseable body, or an error payload). The gateway may already have
-    // executed the refund, so the outcome is unknown: record it as pending rather than
-    // rejected so the admin is not invited to retry and refund the customer twice.
-    if (!is_array($result)) {
-      $message = $this->user->lang("CHIP refund response was not received. Do not retry; check the CHIP Merchant Portal and reconcile the refund.");
-
-      CE_Lib::log(4, array(
-        'status' => 'pending',
-        'rawdata' => json_encode($result),
-        'transid' => $transactionId,
-      ));
-
-      $cPlugin->PaymentPending($message, $transactionId);
-      return $message;
-    }
-
-    if (isset($result['status']) && $result['status'] === 'pending_refund') {
+    if (is_array($result) && isset($result['status']) && $result['status'] === 'pending_refund') {
       $refund_id = isset($result['id']) ? $result['id'] : $transactionId;
       $message = $this->user->lang("CHIP refund is pending. Do not retry; check the CHIP Merchant Portal for completion.");
 
@@ -177,8 +156,8 @@ class PluginChip extends GatewayPlugin
       return $message;
     }
 
-    if (!array_key_exists('id', $result) || !isset($result['status']) || $result['status'] != 'success') {
-      $status = isset($result['status']) ? $result['status'] : 'unknown';
+    if (!is_array($result) || !array_key_exists('id', $result) || !isset($result['status']) || $result['status'] != 'success') {
+      $status = is_array($result) && isset($result['status']) ? $result['status'] : 'unknown';
 
       CE_Lib::log(4, array(
         'status' => 'error',
@@ -200,72 +179,7 @@ class PluginChip extends GatewayPlugin
         'fees' => number_format($fee_amount / 100, 2, '.', ''),
       ));
 
-      // Only record an amount the gateway actually confirms. The refund response
-      // normally reports it as payment.amount; a top-level amount has unverified
-      // semantics (it can be the purchase total), so it is only trusted when it cannot
-      // exceed the requested refund. When nothing usable is reported, confirm the
-      // refunded amount by re-reading the purchase and comparing the remaining
-      // refundable_amount instead.
-      $reported_raw = null;
-      if (isset($result['payment']['amount'])) {
-        $reported_raw = $result['payment']['amount'];
-      } elseif (isset($result['amount'])) {
-        if ((int)$result['amount'] > 0 && (int)$result['amount'] <= $requested_sen) {
-          $reported_raw = $result['amount'];
-        } else {
-          CE_Lib::log(4, array(
-            'status' => 'warning',
-            'message' => 'CHIP refund response top-level amount ignored (not within the requested amount)',
-            'reported' => $result['amount'],
-            'requested' => $requested_sen,
-            'transid' => $refund_id,
-          ));
-        }
-      }
-
-      $returned_sen = null;
-      $gateway_reported_non_positive = false;
-      if ($reported_raw !== null && (int)$reported_raw > 0) {
-        $returned_sen = (int)$reported_raw;
-      } elseif ($reported_raw !== null) {
-        $gateway_reported_non_positive = true;
-        CE_Lib::log(4, array(
-          'status' => 'warning',
-          'message' => 'CHIP refund response reported a non-positive refunded amount',
-          'reported' => $reported_raw,
-          'requested' => $requested_sen,
-          'transid' => $refund_id,
-        ));
-      }
-
-      // The re-read fallback must not contradict a non-positive gateway report, and the
-      // delta is only this refund's amount when the pre-read carried refundable_amount
-      // and the decrease matches the requested amount exactly; any other delta may be a
-      // concurrent refund or a baseline mismatch and is left for reconciliation.
-      if ($returned_sen === null && !$gateway_reported_non_positive) {
-        $after = $chip->get_payment($transactionId);
-        if (is_array($after) && isset($after['refundable_amount'])) {
-          $decrease_sen = $available_sen - (int)$after['refundable_amount'];
-          if ($had_refundable_amount && $decrease_sen === $requested_sen) {
-            $returned_sen = $decrease_sen;
-          }
-        }
-      }
-
-      if ($returned_sen === null || $returned_sen <= 0) {
-        CE_Lib::log(4, array(
-          'status' => 'warning',
-          'message' => 'CHIP refund succeeded but the refunded amount could not be confirmed; recording as pending',
-          'rawdata' => json_encode($result),
-          'requested' => $requested_sen,
-          'transid' => $refund_id,
-        ));
-
-        $message = $this->user->lang("CHIP refund was processed but the refunded amount could not be confirmed. Do not retry; check the CHIP Merchant Portal and reconcile the refund.");
-        $cPlugin->PaymentPending($message, $refund_id);
-        return $message;
-      }
-
+      $returned_sen = isset($result['payment']['amount']) ? (int)$result['payment']['amount'] : 0;
       $chip_refund_amount = number_format($returned_sen / 100, 2, '.', '');
 
       if ($returned_sen !== $requested_sen) {
@@ -277,9 +191,6 @@ class PluginChip extends GatewayPlugin
           'transid' => $refund_id,
         ));
       }
-
-      // Keep the recorded transaction amount in line with the accepted refund.
-      $cPlugin->setAmount($chip_refund_amount);
 
       $cPlugin->PaymentAccepted($chip_refund_amount, "CHIP refund of RM {$chip_refund_amount} was successfully processed. Refund ID: {$refund_id}", $result['id']);
       return array('AMOUNT' => $chip_refund_amount);
