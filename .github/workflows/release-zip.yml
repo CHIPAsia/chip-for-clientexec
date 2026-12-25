@@ -1,0 +1,48 @@
+name: Create Release Zip
+
+on:
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Release tag to rebuild plugins.zip for
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    name: Build and upload plugins.zip
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag_name }}
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@5f1304b0609e3fa262f44beac993bd4bafd5ce26 # v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Lint and test
+        run: |
+          find . -path ./tests -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
+          php tests/security-audit-test.php
+
+      - name: Build clean plugins zip
+        run: |
+          mkdir -p dist/plugins/gateways/chip
+          git archive --format=tar HEAD | tar -x -C dist/plugins/gateways/chip
+          ( cd dist && zip -qr ../plugins.zip plugins )
+          unzip -l plugins.zip
+
+      - name: Upload release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
+        run: gh release upload "$TAG_NAME" plugins.zip --clobber

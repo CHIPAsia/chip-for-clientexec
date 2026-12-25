@@ -1,1 +1,6 @@
 /tests export-ignore
+/THREAT-MODEL.md export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/.vscode export-ignore
+/.github export-ignore
