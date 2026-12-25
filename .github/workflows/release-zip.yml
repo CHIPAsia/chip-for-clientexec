@@ -85,8 +85,10 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Release asset built from $sha" >> "$GITHUB_STEP_SUMMARY"
 
-      # Packages the verified commit before any tag-controlled code runs, so the
-      # lint/test step cannot repoint HEAD or swap what gets zipped.
+      # Packages the verified commit before any tag-controlled code runs, and the
+      # artifact is uploaded in the next step: lint/test then runs only after the
+      # promoted bytes are already captured, so it cannot repoint HEAD or swap what
+      # gets zipped (a tampered plugins.zip on disk is no longer the uploaded one).
       - name: Build and verify clean plugins zip
         id: package
         env:
@@ -137,6 +139,13 @@ jobs:
           echo "zip_sha256=$zip_sha256" >> "$GITHUB_OUTPUT"
           echo "plugins.zip sha256: $zip_sha256" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Upload verified plugins.zip artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugins-zip
+          path: plugins.zip
+          if-no-files-found: error
+
       - name: Lint and test
         env:
           TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
@@ -154,13 +163,6 @@ jobs:
             echo "::error::tests/security-audit-test.php is missing from tag $TAG_NAME"
             exit 1
           fi
-
-      - name: Upload verified plugins.zip artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: plugins-zip
-          path: plugins.zip
-          if-no-files-found: error
 
   upload:
     name: Upload plugins.zip
@@ -211,6 +213,34 @@ jobs:
             exit 1
           fi
           echo "Uploading release asset built from $BUILD_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      # Re-uploading a byte-identical bundle is idempotent. Replacing a published
+      # bundle with different bytes under the same version would ship different
+      # gateway code to merchants who pin that release, so require a new version.
+      - name: Refuse to replace a different published plugins.zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
+          BUILD_ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx 'plugins.zip'; then
+            echo "release $TAG_NAME has no published plugins.zip yet"
+            exit 0
+          fi
+          published="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG_NAME" --jq '.assets[] | select(.name == "plugins.zip") | .digest // ""')"
+          if [ -z "$published" ] || [ "$published" = "null" ]; then
+            # Older uploads carry no digest: hash the published asset itself.
+            tmpdl="$(mktemp -d)"
+            gh release download "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --pattern plugins.zip --dir "$tmpdl"
+            published="sha256:$(sha256sum "$tmpdl/plugins.zip" | awk '{print $1}')"
+            rm -rf "$tmpdl"
+          fi
+          if [ "$published" != "sha256:$BUILD_ZIP_SHA256" ]; then
+            echo "::error::release $TAG_NAME already publishes plugins.zip ($published); refusing to overwrite it with sha256:$BUILD_ZIP_SHA256 - cut a new version instead"
+            exit 1
+          fi
+          echo "published plugins.zip for $TAG_NAME already matches sha256:$BUILD_ZIP_SHA256"
 
       - name: Upload release asset
         env:

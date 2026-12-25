@@ -144,6 +144,7 @@ CE_Lib::$logs = array();
 credit_with($p, array('result' => array('payment' => array('amount' => 700, 'fee_amount' => 0))));
 check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'requested amount is still sent when the gateway reports more');
 check(1 === count($GLOBALS['refund_calls']), 'over-credit mismatch sends exactly one gateway request');
+check('7.00' === (Plugin::$last->accepted[0] ?? null), 'gateway-returned amount is what gets credited on an over-report mismatch');
 check(mismatch_warning_logged(), 'a gateway amount above the requested amount is logged as a warning');
 
 $GLOBALS['refund_calls'] = array();

@@ -167,11 +167,15 @@ they have closed as not actionable.
   - I2 The requested refund amount is converted to minor units, checked against the gateway
     purchase's remaining refundable amount, and sent as the refund `amount`; refundable purchase
     states are `paid`, `cleared`, `settled` and `refunded`, while a `pending_refund` response is
-    recorded as pending rather than rejected. Enforced: `PluginChip.php` `credit`.
+    recorded as pending rather than rejected. Enforced: `PluginChip.php` `credit`. A repeated
+    refund submission for the same transaction is not deduplicated client-side: there is no
+    idempotency key, no local duplicate check and no per-transaction lock on this path, so the
+    only bound is the gateway's reported `refundable_amount`.
   - I3 A refund is recorded as accepted only when the gateway response contains an `id` and
-    `status` equal to `success`, the recorded amount is the response's `payment.amount`, and a
-    response amount differing from the requested amount is logged as a warning. Enforced:
-    `PluginChip.php` `credit`.
+    `status` equal to `success`, the recorded amount is the response's `payment.amount` (RM0.00
+    when the response omits it), and a response amount differing from the requested amount is
+    logged as a warning rather than blocking the refund, so a response above the request is
+    credited as reported. Enforced: `PluginChip.php` `credit`.
   - I4 A rejected refund records `PaymentRejected` and leaves paid state unchanged. Enforced:
     `PluginChip.php` `credit`.
 - sinks: outbound CHIP `POST /purchases/{id}/refund/`; billing refund record; gateway response
