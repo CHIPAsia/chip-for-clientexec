@@ -170,13 +170,19 @@ they have closed as not actionable.
     recorded as pending rather than rejected. Enforced: `PluginChip.php` `credit`.
   - I3 A refund is recorded as accepted only when the gateway response contains an `id` and
     `status` equal to `success` and the refunded amount is confirmed by the gateway: taken from
-    the response's `payment.amount` (or a top-level `amount`), or otherwise confirmed by
-    re-reading the purchase and comparing the decrease in `refundable_amount`. When neither
-    confirms a positive amount, the refund is recorded as pending for reconciliation and no
-    amount is credited; a confirmed amount differing from the requested amount is logged as a
+    the response's `payment.amount`, or from a top-level `amount` only when that value is
+    positive and does not exceed the requested amount, or otherwise confirmed by re-reading the
+    purchase and observing a `refundable_amount` decrease that equals the requested amount from
+    a baseline that itself carried `refundable_amount`. When neither confirms a positive
+    amount (including a non-positive gateway report, an inconsistent re-read delta, or a
+    missing re-read), the refund is recorded as pending for reconciliation and no amount is
+    credited; a confirmed `payment.amount` differing from the requested amount is logged as a
     warning. Enforced: `PluginChip.php` `credit`.
-  - I4 A rejected refund records `PaymentRejected` and leaves paid state unchanged. Enforced:
-    `PluginChip.php` `credit`.
+  - I4 An explicit non-success gateway response other than `pending_refund` records
+    `PaymentRejected` and leaves paid state unchanged. A missing or unparseable refund response
+    is an unknown outcome (the gateway may have executed the refund) and is recorded as pending
+    rather than rejected, so the admin is not invited to retry a refund that may have already
+    happened. Enforced: `PluginChip.php` `credit`.
 - sinks: outbound CHIP `POST /purchases/{id}/refund/`; billing refund record; gateway response
   and fee amount written to log.
 

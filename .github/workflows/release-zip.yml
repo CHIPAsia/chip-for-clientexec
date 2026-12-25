@@ -54,12 +54,21 @@ jobs:
 
       - name: Verify tag commit is on main
         id: verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # Checkout does not persist credentials, so authenticate this fetch with a
+          # one-shot header instead of storing the token in the git config.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          fetch() {
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              fetch --no-tags "$@"
+          }
           if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-            git fetch --no-tags --unshallow origin '+refs/heads/main:refs/remotes/origin/main'
+            fetch --unshallow origin '+refs/heads/main:refs/remotes/origin/main'
           else
-            git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+            fetch origin '+refs/heads/main:refs/remotes/origin/main'
           fi
           if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "::error::tag commit $(git rev-parse HEAD) is not on main"

@@ -159,6 +159,21 @@ $GLOBALS['stub_refund_result'] = array('id' => 'rf10', 'status' => 'success', 'a
 $p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
 check('4.00' === (Plugin::$last->accepted[0] ?? null), 'a top-level refund amount is recorded');
 
+$GLOBALS['refund_calls'] = array();
+$GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
+$GLOBALS['stub_refund_result'] = array('id' => 'rf13', 'status' => 'success', 'amount' => 1500);
+$p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
+check(null === (Plugin::$last->accepted[0] ?? null), 'a top-level amount above the requested refund is not trusted');
+check(null !== Plugin::$last->pending && null === Plugin::$last->rejected, 'a top-level amount above the requested refund is recorded as pending');
+
+$GLOBALS['refund_calls'] = array();
+$GLOBALS['purchase_sequence'] = array();
+$GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
+$GLOBALS['stub_refund_result'] = null;
+$p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
+check(null === (Plugin::$last->accepted[0] ?? null), 'a missing refund response is not accepted');
+check(null !== Plugin::$last->pending && null === Plugin::$last->rejected, 'a missing refund response is recorded as pending, not rejected');
+
 CE_Lib::$logs = array();
 $GLOBALS['refund_calls'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
@@ -179,10 +194,43 @@ $GLOBALS['purchase_sequence'] = array(
     array('status' => 'paid', 'refundable_amount' => 1500),
     array('status' => 'refunded', 'refundable_amount' => 1000),
 );
+$GLOBALS['stub_refund_result'] = array('id' => 'rf14', 'status' => 'success', 'payment' => array('amount' => 0, 'fee_amount' => 0));
+$p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
+$GLOBALS['purchase_sequence'] = array();
+check(null === (Plugin::$last->accepted[0] ?? null), 'a non-positive gateway report is not overridden by the re-read delta');
+check(null !== Plugin::$last->pending && null === Plugin::$last->rejected, 'a non-positive gateway report with a purchase delta is still recorded as pending');
+
+$GLOBALS['refund_calls'] = array();
+$GLOBALS['purchase_sequence'] = array(
+    array('status' => 'paid', 'refundable_amount' => 1500),
+    array('status' => 'refunded', 'refundable_amount' => 1000),
+);
 $GLOBALS['stub_refund_result'] = array('id' => 'rf12', 'status' => 'success');
 $p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
 $GLOBALS['purchase_sequence'] = array();
 check('5.00' === (Plugin::$last->accepted[0] ?? null), 'a refund amount missing from the response is confirmed by re-reading refundable_amount');
+
+$GLOBALS['refund_calls'] = array();
+$GLOBALS['purchase_sequence'] = array(
+    array('status' => 'paid', 'refundable_amount' => 1500),
+    array('status' => 'refunded', 'refundable_amount' => 400),
+);
+$GLOBALS['stub_refund_result'] = array('id' => 'rf15', 'status' => 'success');
+$p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
+$GLOBALS['purchase_sequence'] = array();
+check(null === (Plugin::$last->accepted[0] ?? null), 'a re-read delta larger than the requested refund is not accepted');
+check(null !== Plugin::$last->pending && null === Plugin::$last->rejected, 'a re-read delta larger than the requested refund is recorded as pending');
+
+$GLOBALS['refund_calls'] = array();
+$GLOBALS['purchase_sequence'] = array(
+    array('status' => 'paid', 'payment' => array('amount' => 1500)),
+    array('status' => 'refunded', 'refundable_amount' => 1000),
+);
+$GLOBALS['stub_refund_result'] = array('id' => 'rf16', 'status' => 'success');
+$p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
+$GLOBALS['purchase_sequence'] = array();
+check(null === (Plugin::$last->accepted[0] ?? null), 'a re-read delta without a refundable_amount baseline is not accepted');
+check(null !== Plugin::$last->pending && null === Plugin::$last->rejected, 'a re-read delta without a refundable_amount baseline is recorded as pending');
 
 $GLOBALS['refund_calls'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
