@@ -9,6 +9,10 @@ class PluginChipCallback extends PluginCallback
 
   public function processCallback()
   {
+    if (!parent::processCallback()) {
+      return;
+    }
+
     if (isset($_GET['invoice_number'])) {
       $this->handle_redirect();
       exit;
@@ -63,6 +67,11 @@ class PluginChipCallback extends PluginCallback
         $purchase_id = $purchase['id'];
 
         $cPlugin = new Plugin($invoice_number, 'chip', $this->user);
+
+        if ($cPlugin->TransExists($purchase_id)) {
+          CE_Lib::log(4, "CHIP: Purchase ID: {$purchase_id} already recorded for invoice #{$invoice_number}, ignoring");
+          return;
+        }
 
         $cPlugin->setTransactionID($purchase_id);
         $cPlugin->setAmount($paid_amount);
@@ -119,6 +128,12 @@ class PluginChipCallback extends PluginCallback
       $purchase = $chip->get_payment($purchase_id);
 
       if (is_array($purchase) && isset($purchase['status']) && $purchase['status'] == 'paid') {
+        if ($cPlugin->TransExists($purchase_id)) {
+          CE_Lib::log(4, "CHIP: Purchase ID: {$purchase_id} already recorded for invoice #{$invoice_number}, ignoring");
+          header('Location:' . $invoiceviewURLSuccess);
+          return;
+        }
+
         $paid_amount = number_format($purchase['payment']['amount'] / 100, 2, '.', '');
         $cPlugin->setTransactionID($purchase['id']);
         $cPlugin->setAmount($paid_amount);
