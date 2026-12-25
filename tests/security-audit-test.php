@@ -108,8 +108,18 @@ function credit_with(PluginChip $p, array $overrides = array()) {
     ));
 }
 
+function mismatch_warning_logged() {
+    foreach (CE_Lib::$logs as $log) {
+        if (is_array($log) && isset($log['message']) && strpos($log['message'], 'differs') !== false) {
+            return true;
+        }
+    }
+    return false;
+}
+
 credit_with($p);
 check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'refund sends requested amount in minor units');
+check(1 === count($GLOBALS['refund_calls']), 'exactly one refund request is sent to the gateway');
 
 credit_with($p, array('purchase' => array('refundable_amount' => 100)));
 check(array() === $GLOBALS['refund_calls'], 'over-refund is rejected before the gateway call');
@@ -126,20 +136,25 @@ check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'refunded purchas
 CE_Lib::$logs = array();
 credit_with($p, array('result' => array('payment' => array('amount' => 100, 'fee_amount' => 0))));
 check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'requested amount is still sent on a gateway amount mismatch');
+check(1 === count($GLOBALS['refund_calls']), 'under-refund mismatch sends exactly one gateway request');
 check('1.00' === (Plugin::$last->accepted[0] ?? null), 'gateway-returned amount is recorded');
-$warning = false;
-foreach (CE_Lib::$logs as $log) {
-    if (is_array($log) && isset($log['message']) && strpos($log['message'], 'differs') !== false) {
-        $warning = true;
-    }
-}
-check($warning, 'a refund amount mismatch is logged as a warning');
+check(mismatch_warning_logged(), 'a refund amount mismatch is logged as a warning');
+
+CE_Lib::$logs = array();
+credit_with($p, array('result' => array('payment' => array('amount' => 700, 'fee_amount' => 0))));
+check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'requested amount is still sent when the gateway reports more');
+check(1 === count($GLOBALS['refund_calls']), 'over-credit mismatch sends exactly one gateway request');
+check(mismatch_warning_logged(), 'a gateway amount above the requested amount is logged as a warning');
 
 $GLOBALS['refund_calls'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);
 $GLOBALS['stub_refund_result'] = array('id' => 'rf2', 'status' => 'pending_refund');
 $p->credit(array('invoiceNumber' => 1, 'invoiceTotal' => '5.00', 'invoiceRefundTransactionId' => 'p1', 'plugin_chip_Brand ID' => 'b', 'plugin_chip_Secret Key' => 's'));
 check(null !== Plugin::$last->pending && null === Plugin::$last->rejected, 'pending_refund is recorded as pending, not rejected');
+
+credit_with($p, array('result' => array('status' => 'failed')));
+check(1 === count($GLOBALS['refund_calls']), 'failed gateway refund is attempted once');
+check(null !== Plugin::$last->rejected && null === Plugin::$last->accepted && null === Plugin::$last->pending, 'failed gateway refund is recorded as rejected, not accepted');
 
 credit_with($p, array('purchase' => array('status' => 'cancelled')));
 check(array() === $GLOBALS['refund_calls'], 'cancelled purchase is rejected');
