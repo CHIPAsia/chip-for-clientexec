@@ -47,28 +47,35 @@ class PluginChipCallback extends PluginCallback
 
     $invoice_number = abs((int)$purchase['reference']);
 
-    $this->lock($invoice_number);
-
-    $invoice = new Invoice($invoice_number);
-    if ($invoice->isPaid()) {
-      return;
+    if (!$this->lock($invoice_number)) {
+      header('Retry-After: 60', true, 503);
+      exit;
     }
 
-    if ($purchase['status'] == 'paid') {
-      $paid_amount = number_format($purchase['payment']['amount'] / 100, 2, '.', '');
-      $purchase_id = $purchase['id'];
+    try {
+      $invoice = new Invoice($invoice_number);
+      if ($invoice->isPaid()) {
+        return;
+      }
 
-      $cPlugin = new Plugin($invoice_number, 'chip', $this->user);
+      if ($purchase['status'] == 'paid') {
+        $paid_amount = number_format($purchase['payment']['amount'] / 100, 2, '.', '');
+        $purchase_id = $purchase['id'];
 
-      $cPlugin->setTransactionID($purchase_id);
-      $cPlugin->setAmount($paid_amount);
-      $cPlugin->setAction('charge'); // charge or refund
+        $cPlugin = new Plugin($invoice_number, 'chip', $this->user);
 
-      $transaction = "CHIP: Purchase ID: {$purchase_id} with Invoice No: #{$invoice_number} was successfully PAID through callback";
-      CE_Lib::log(4, $transaction);
+        $cPlugin->setTransactionID($purchase_id);
+        $cPlugin->setAmount($paid_amount);
+        $cPlugin->setAction('charge'); // charge or refund
 
-      $cPlugin->PaymentAccepted($paid_amount, $transaction);
-      return;
+        $transaction = "CHIP: Purchase ID: {$purchase_id} with Invoice No: #{$invoice_number} was successfully PAID through callback";
+        CE_Lib::log(4, $transaction);
+
+        $cPlugin->PaymentAccepted($paid_amount, $transaction);
+        return;
+      }
+    } finally {
+      $this->unlock($invoice_number);
     }
   }
 
@@ -79,55 +86,84 @@ class PluginChipCallback extends PluginCallback
     $clientExecURL = CE_Lib::getSoftwareURL();
     $invoiceviewURLSuccess = $clientExecURL . "/index.php?fuse=billing&paid=1&controller=invoice&view=invoice&id=" . $invoice_number;
 
-    $this->lock($invoice_number);
-
-    $invoice = new Invoice($invoice_number);
-    if ($invoice->isPaid()) {
-      header('Location:' . $invoiceviewURLSuccess);
-      return;
+    if (!$this->lock($invoice_number)) {
+      header('Retry-After: 60', true, 503);
+      exit;
     }
 
-    $selectQuery = "SELECT * "
-      . "FROM `invoicetransaction` "
-      . "WHERE `accepted` = 1 "
-      . "AND `invoiceid` = ? "
-      . "AND `response` LIKE 'CHIP payment of%' "
-      . "AND `action` = 'NA' "
-      . "ORDER BY `id` ASC LIMIT 1 ";
-    $result = $this->db->query($selectQuery, $invoice_number);
-    $invoicetransaction = $result->fetch();
+    try {
+      $invoice = new Invoice($invoice_number);
+      if ($invoice->isPaid()) {
+        header('Location:' . $invoiceviewURLSuccess);
+        return;
+      }
 
-    $purchase_id = $invoicetransaction['transactionid'];
+      $selectQuery = "SELECT * "
+        . "FROM `invoicetransaction` "
+        . "WHERE `accepted` = 1 "
+        . "AND `invoiceid` = ? "
+        . "AND `response` LIKE 'CHIP payment of%' "
+        . "AND `action` = 'NA' "
+        . "ORDER BY `id` ASC LIMIT 1 ";
+      $result = $this->db->query($selectQuery, $invoice_number);
+      $invoicetransaction = $result->fetch();
 
-    $cPlugin = new Plugin($invoicetransaction['invoiceid'], 'chip', $this->user);
+      $purchase_id = $invoicetransaction['transactionid'];
 
-    $brand_id = trim($cPlugin->GetPluginVariable('plugin_chip_Brand ID'));
-    $secret_key = trim($cPlugin->GetPluginVariable('plugin_chip_Secret Key'));
+      $cPlugin = new Plugin($invoicetransaction['invoiceid'], 'chip', $this->user);
 
-    $chip = ChipApi::get_instance($secret_key, $brand_id);
-    $purchase = $chip->get_payment($purchase_id);
+      $brand_id = trim($cPlugin->GetPluginVariable('plugin_chip_Brand ID'));
+      $secret_key = trim($cPlugin->GetPluginVariable('plugin_chip_Secret Key'));
 
-    if ($purchase['status'] == 'paid') {
-      $paid_amount = number_format($purchase['payment']['amount'] / 100, 2, '.', '');
-      $cPlugin->setTransactionID($purchase['id']);
-      $cPlugin->setAmount($paid_amount);
-      $cPlugin->setAction('charge'); // charge or refund
+      $chip = ChipApi::get_instance($secret_key, $brand_id);
+      $purchase = $chip->get_payment($purchase_id);
 
-      $transaction = "CHIP: Purchase ID: {$purchase_id} with Invoice No: #{$invoice_number} was successfully PAID";
-      CE_Lib::log(4, $transaction);
+      if (is_array($purchase) && isset($purchase['status']) && $purchase['status'] == 'paid') {
+        $paid_amount = number_format($purchase['payment']['amount'] / 100, 2, '.', '');
+        $cPlugin->setTransactionID($purchase['id']);
+        $cPlugin->setAmount($paid_amount);
+        $cPlugin->setAction('charge'); // charge or refund
 
-      $cPlugin->PaymentAccepted($paid_amount, $transaction);
-      header('Location:' . $invoiceviewURLSuccess);
+        $transaction = "CHIP: Purchase ID: {$purchase_id} with Invoice No: #{$invoice_number} was successfully PAID";
+        CE_Lib::log(4, $transaction);
+
+        $cPlugin->PaymentAccepted($paid_amount, $transaction);
+        header('Location:' . $invoiceviewURLSuccess);
+        return;
+      }
+
+      header('Location:' . $clientExecURL . "/index.php?fuse=billing&cancel=1&controller=invoice&view=invoice&id=" . $invoice_number);
       return;
+    } finally {
+      $this->unlock($invoice_number);
     }
-
-    header('Location:' . $clientExecURL . "/index.php?fuse=billing&cancel=1&controller=invoice&view=invoice&id=" . $invoice_number);
-    return;
   }
 
   private function lock($invoice_number)
   {
-    $result = $this->db->query("SELECT GET_LOCK('invoice_{$invoice_number}', 5);");
-    $result->fetch();
+    $lock_name = 'invoice_' . (int)$invoice_number;
+    $result = $this->db->query("SELECT GET_LOCK(?, 5)", $lock_name);
+
+    if (!$result) {
+      return false;
+    }
+
+    $row = $result->fetch();
+    if (is_array($row)) {
+      $value = reset($row);
+    } elseif (is_object($row)) {
+      $vars = get_object_vars($row);
+      $value = reset($vars);
+    } else {
+      $value = 0;
+    }
+
+    return 1 === (int)$value;
+  }
+
+  private function unlock($invoice_number)
+  {
+    $lock_name = 'invoice_' . (int)$invoice_number;
+    $this->db->query("SELECT RELEASE_LOCK(?)", $lock_name);
   }
 }
