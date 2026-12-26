@@ -37,7 +37,16 @@ jobs:
       - name: Lint PHP files
         run: |
           set -euo pipefail
-          mapfile -d '' files < <(find . -name '*.php' -print0)
+          # Capture the file list into a real file first: a process substitution
+          # would hide a failing `find` and an empty list would skip the loop and
+          # pass the lint step silently.
+          filelist="${RUNNER_TEMP:-/tmp}/php-files"
+          find . -name '*.php' -print0 > "$filelist"
+          mapfile -d '' files < "$filelist"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no PHP files found to lint"
+            exit 1
+          fi
           for file in "${files[@]}"; do
             php -l "$file"
           done

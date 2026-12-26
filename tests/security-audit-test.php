@@ -73,9 +73,10 @@ function check($c, $l) {
 }
 
 // Records behaviour that is a documented residual risk rather than a desired
-// outcome (THREAT-MODEL S5 I2/I3, A4/W5). It never reports a silent pass: an
-// open gap prints a ::warning:: marker so the CI log states the risk, and a
-// behaviour change prints a note so the assertion can be tightened.
+// outcome (THREAT-MODEL S5 I2/I3, A4/W5). While the pinned gap is still open it
+// prints a ::warning:: marker so the CI log states the risk; any other behaviour
+// fails the run, so closing or regressing a gap needs both this assertion and
+// THREAT-MODEL.md to be updated in the same change. Nothing is a silent pass.
 function known_gap($c, $l) {
     if ($c) {
         $GLOBALS['known_gaps_open']++;
@@ -83,7 +84,9 @@ function known_gap($c, $l) {
         echo "::warning::known gap still open: {$l} (see THREAT-MODEL.md S5 I2/I3)\n";
         return;
     }
-    echo "NOTE - known gap appears closed or changed: {$l} - update this assertion and THREAT-MODEL.md S5 I2/I3\n";
+    echo "FAIL - known gap changed: {$l} - update this assertion and THREAT-MODEL.md S5 I2/I3\n";
+    echo "::error::known gap assertion changed: {$l} - update tests/security-audit-test.php and THREAT-MODEL.md S5 I2/I3\n";
+    exit(1);
 }
 
 $r = new ReflectionClass(PluginChipCallback::class);
@@ -182,6 +185,24 @@ credit_with($p, array('result' => array('payment' => array())));
 // falls back to the requested refund amount.
 known_gap('0.00' === (Plugin::$last->accepted[0] ?? null), 'success response without payment.amount records RM0.00');
 check(mismatch_warning_logged(), 'a success response without payment.amount is logged as a warning');
+
+// THREAT-MODEL S5 I2: when the gateway omits refundable_amount the bound falls
+// back to payment.amount for a paid/cleared/settled purchase, i.e. the full
+// charge rather than the remaining refundable amount, and there is no fallback
+// for a refunded purchase.
+credit_with($p, array('purchase' => array('refundable_amount' => null, 'payment' => array('amount' => 300))));
+check(array() === $GLOBALS['refund_calls'], 'without refundable_amount an over-refund is rejected against payment.amount');
+credit_with($p, array('purchase' => array('refundable_amount' => null, 'payment' => array('amount' => 1500))));
+check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'without refundable_amount a refund within payment.amount is sent');
+credit_with($p, array('purchase' => array('status' => 'refunded', 'refundable_amount' => null, 'payment' => array('amount' => 1500))));
+check(array() === $GLOBALS['refund_calls'], 'a refunded purchase without refundable_amount is rejected');
+
+// Known gap (THREAT-MODEL S5 I3): acceptance only requires the 'id' key to be
+// present, so a success response carrying a null id is recorded as accepted with
+// no gateway refund id to reconcile against. Update this assertion when
+// PluginChip::credit requires a non-empty id.
+credit_with($p, array('result' => array('id' => null)));
+known_gap(null !== Plugin::$last->accepted && null === Plugin::$last->accepted[2], 'a success response with a null id is recorded as accepted without a gateway refund id');
 
 $GLOBALS['refund_calls'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);

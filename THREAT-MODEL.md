@@ -73,7 +73,8 @@ they have closed as not actionable.
   and CI workflow, but the tests do not run Clientexec core; findings are still validated by
   reading the named handlers and their callees. Claim test output only for the stubbed behavior
   the test actually covers. Documented residual risks that the suite pins are asserted through
-  `known_gap()`, which emits a warning marker and is not reported as a plain pass.
+  `known_gap()`, which emits a warning marker for the documented gap and fails the run when the
+  observed behaviour differs, so a gap cannot be closed or widened silently.
 
 ## Surfaces
 ### S1 Checkout initiation
@@ -172,16 +173,22 @@ they have closed as not actionable.
   - I2 The requested refund amount is converted to minor units, checked against the gateway
     purchase's remaining refundable amount, and sent as the refund `amount`; refundable purchase
     states are `paid`, `cleared`, `settled` and `refunded`, while a `pending_refund` response is
-    recorded as pending rather than rejected. Enforced: `PluginChip.php` `credit`. A repeated
-    refund submission for the same transaction is not deduplicated client-side: there is no
-    idempotency key, no local duplicate check and no per-transaction lock on this path, so the
-    only bound is the gateway's reported `refundable_amount`.
-  - I3 A refund is recorded as accepted only when the gateway response contains an `id` and
-    `status` equal to `success`; a response amount differing from the requested amount is only
-    logged as a warning, not blocked. Known gap (residual risk to A4/W5): the recorded amount is
-    the response's `payment.amount` and is not bounded by the admin-chosen refund, so a success
-    response that omits `payment.amount` records RM0.00 and a response above the request is
-    credited as reported. Enforced: `PluginChip.php` `credit`.
+    recorded as pending rather than rejected. Enforced: `PluginChip.php` `credit`. The bound is
+    the purchase's `refundable_amount` when the gateway reports it; when that field is absent the
+    bound falls back to `payment.amount` (the full charge) for `paid`, `cleared` and `settled`
+    purchases and no fallback applies to `refunded`. A repeated refund submission for the same
+    transaction is not deduplicated client-side: there is no idempotency key, no local duplicate
+    check and no per-transaction lock on this path, so the only bound is that gateway-reported
+    amount (the full charge for `paid`, `cleared` or `settled` when `refundable_amount` is
+    omitted).
+  - I3 A refund is recorded as accepted only when the gateway response contains an `id` key and
+    a `status` equal to `success`; a response amount differing from the requested amount is only
+    logged as a warning, not blocked. Enforced: `PluginChip.php` `credit`. Known gaps (residual
+    risk to A4/W5): the recorded amount is the response's `payment.amount` and is not bounded by
+    the admin-chosen refund, so a success response that omits `payment.amount` records RM0.00 and
+    a response above the request is credited as reported; acceptance tests the presence of the
+    `id` key rather than a non-empty value, so a success response with a null or empty `id` is
+    recorded as accepted with no gateway refund id to reconcile against.
   - I4 A rejected refund records `PaymentRejected` and leaves paid state unchanged. Enforced:
     `PluginChip.php` `credit`.
 - sinks: outbound CHIP `POST /purchases/{id}/refund/`; billing refund record; gateway response
@@ -212,10 +219,12 @@ they have closed as not actionable.
     `refs/tags/<tag>` rather than a short-name ref, and the upload job confirms the tag still
     dereferences to the commit the build verified. Enforced: `release-zip.yml` `Verify tag commit
     is on main`, `Verify downloaded artifact and tag provenance`.
-  - I2 The plugin tree is archived from the verified commit before any tag-controlled code runs
-    and promoted as an artifact into a separate write-token job that performs no checkout.
-    Enforced: `release-zip.yml` `Build and verify clean plugins zip`, `Upload verified plugins.zip
-    artifact`, `Download verified plugins.zip`.
+  - I2 The plugin tree is archived from the verified commit before any tag-controlled code runs,
+    an archive containing a symlink member is rejected from the tar listing before extraction, and
+    the zip is promoted as an artifact into a separate write-token job that performs no checkout
+    only after the lint and test step passes and the archive digest is re-checked. Enforced:
+    `release-zip.yml` `Build and verify clean plugins zip`, `Verify plugins.zip digest after
+    tests`, `Upload verified plugins.zip artifact`, `Download verified plugins.zip`.
   - I3 Only shipped plugin files are packaged: CI, tests, editor files, `THREAT-MODEL.md`,
     `README.md` and `CHANGELOG.md` are removed, and an artifact gate fails on any dotfile, zip,
     `tests`, `THREAT-MODEL.md`, `README.md` or `CHANGELOG.md`. Enforced: `release-zip.yml` `Build
@@ -225,7 +234,9 @@ they have closed as not actionable.
     `release-zip.yml` `Refuse to replace a different published plugins.zip`.
   - I5 The I4 refusal can only be overridden by a `workflow_dispatch` where the operator types the
     release tag name into `allow_replace`; the replaced digest, the new digest and the commit are
-    appended to the release notes and the step summary. Residual risk (A4/W5): the `upload` job
+    appended to the release notes and the step summary only after the replacement upload has
+    succeeded, and an asset whose published digest already matches the rebuild is left untouched.
+    Residual risk (A4/W5): the `upload` job
     holds `contents: write` and no protected environment, so a maintainer can still republish
     different gateway code under an already-published version; merchants who pin a version can run
     code that differs from an earlier download of the same version, and the release notes are the

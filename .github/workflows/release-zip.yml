@@ -93,10 +93,11 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Release asset built from $sha" >> "$GITHUB_STEP_SUMMARY"
 
-      # Packages the verified commit before any tag-controlled code runs, and the
-      # artifact is uploaded in the next step: lint/test then runs only after the
-      # promoted bytes are already captured, so it cannot repoint HEAD or swap what
-      # gets zipped (a tampered plugins.zip on disk is no longer the uploaded one).
+      # Packages the verified commit before any tag-controlled code runs and pins
+      # the archive digest; the zip is published as an artifact only after the
+      # lint/test step passes and the digest is re-checked, so tag-controlled code
+      # can neither repoint HEAD nor swap what gets uploaded (a tampered
+      # plugins.zip on disk no longer matches the recorded sha256).
       - name: Build and verify clean plugins zip
         id: package
         env:
@@ -117,6 +118,13 @@ jobs:
           fi
           rm -rf dist plugins.zip
           mkdir -p dist/plugins/gateways/chip
+          # Screen the archive listing for symlink members before extracting
+          # anything: a symlink extracted first could redirect later member writes
+          # outside the package directory.
+          if "$git_bin" archive --format=tar "$SHA" | tar -tvf - | awk '$1 ~ /^l/ { found = 1 } END { exit found ? 0 : 1 }'; then
+            echo "::error::symlink in plugin package"
+            exit 1
+          fi
           "$git_bin" archive --format=tar "$SHA" | tar -x -C dist/plugins/gateways/chip
           # Explicit cleanup keeps older tags without export-ignore rules clean too.
           rm -rf dist/plugins/gateways/chip/.github \
@@ -152,19 +160,18 @@ jobs:
           echo "zip_sha256=$zip_sha256" >> "$GITHUB_OUTPUT"
           echo "plugins.zip sha256: $zip_sha256" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload verified plugins.zip artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: plugins-zip
-          path: plugins.zip
-          if-no-files-found: error
-
       - name: Lint and test
         env:
           TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
         run: |
           set -euo pipefail
-          mapfile -d '' files < <(find . -name '*.php' -print0)
+          filelist="${RUNNER_TEMP:-/tmp}/php-files"
+          find . -name '*.php' -print0 > "$filelist"
+          mapfile -d '' files < "$filelist"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no PHP files found to lint"
+            exit 1
+          fi
           for file in "${files[@]}"; do
             php -l "$file"
           done
@@ -176,6 +183,26 @@ jobs:
             echo "::error::tests/security-audit-test.php is missing from tag $TAG_NAME"
             exit 1
           fi
+
+      # Publish the artifact only once the tests passed, and only the archive the
+      # package step pinned.
+      - name: Verify plugins.zip digest after tests
+        env:
+          EXPECTED_ZIP_SHA256: ${{ steps.package.outputs.zip_sha256 }}
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum plugins.zip | awk '{print $1}')"
+          if [ "$actual" != "$EXPECTED_ZIP_SHA256" ]; then
+            echo "::error::plugins.zip changed while tests ran: expected $EXPECTED_ZIP_SHA256, got $actual"
+            exit 1
+          fi
+
+      - name: Upload verified plugins.zip artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugins-zip
+          path: plugins.zip
+          if-no-files-found: error
 
   upload:
     name: Upload plugins.zip
@@ -231,6 +258,7 @@ jobs:
       # bundle with different bytes under the same version would ship different
       # gateway code to merchants who pin that release, so require a new version.
       - name: Refuse to replace a different published plugins.zip
+        id: refuse
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
@@ -239,6 +267,7 @@ jobs:
           ALLOW_REPLACE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_replace || '' }}
         run: |
           set -euo pipefail
+          echo "upload_needed=true" >> "$GITHUB_OUTPUT"
           # Capture the asset list before testing it: under `set -e` a failed `gh`
           # lookup must abort the step. Piping straight into grep would turn a
           # lookup error into the "nothing published yet" branch, and the upload
@@ -257,7 +286,10 @@ jobs:
             rm -rf "$tmpdl"
           fi
           if [ "$published" = "sha256:$BUILD_ZIP_SHA256" ]; then
+            # Already byte-identical: nothing to upload, and no --clobber of an
+            # asset that is already the bytes we would upload.
             echo "published plugins.zip for $TAG_NAME already matches sha256:$BUILD_ZIP_SHA256"
+            echo "upload_needed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -z "${ALLOW_REPLACE:-}" ]; then
@@ -266,25 +298,36 @@ jobs:
           fi
           # allow_replace is a deliberate, audited override: the operator has to
           # type the tag name to confirm, and the replaced and new digests are
-          # written into the release notes and the step summary so anyone pinning
-          # this version can see that the bytes changed.
+          # written into the release notes and the step summary only once the
+          # replacement upload below has succeeded, so anyone pinning this
+          # version can see that the bytes changed.
           if [ "$ALLOW_REPLACE" != "$TAG_NAME" ]; then
             echo "::error::allow_replace must be the release tag name ($TAG_NAME) to confirm replacing a published plugins.zip"
             exit 1
           fi
           echo "::warning::replacing published plugins.zip for $TAG_NAME ($published) with sha256:$BUILD_ZIP_SHA256 from commit $BUILD_SHA"
-          echo "plugins.zip replaced: $published -> sha256:$BUILD_ZIP_SHA256 (commit $BUILD_SHA)" >> "$GITHUB_STEP_SUMMARY"
-          record="plugins.zip replaced by workflow_dispatch on $(date -u +%Y-%m-%dT%H:%M:%SZ): $published -> sha256:$BUILD_ZIP_SHA256 (commit $BUILD_SHA)"
-          body="$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""')"
-          if [ -n "$body" ]; then
-            notes="$body"$'\n\n'"$record"
-          else
-            notes="$record"
-          fi
-          gh release edit "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --notes "$notes"
+          echo "replace_record=plugins.zip replaced by workflow_dispatch on $(date -u +%Y-%m-%dT%H:%M:%SZ): $published -> sha256:$BUILD_ZIP_SHA256 (commit $BUILD_SHA)" >> "$GITHUB_OUTPUT"
 
       - name: Upload release asset
+        if: steps.refuse.outputs.upload_needed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
-        run: gh release upload "$TAG_NAME" plugins.zip --repo "$GITHUB_REPOSITORY" --clobber
+          REPLACE_RECORD: ${{ steps.refuse.outputs.replace_record }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG_NAME" plugins.zip --repo "$GITHUB_REPOSITORY" --clobber
+          # The replacement record is the only provenance of the swap (THREAT-MODEL
+          # S7 I5), so it is written only after the upload succeeded: a failed
+          # upload must not leave notes claiming a swap that never happened.
+          if [ -z "${REPLACE_RECORD:-}" ]; then
+            exit 0
+          fi
+          echo "${REPLACE_RECORD}" >> "$GITHUB_STEP_SUMMARY"
+          body="$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""')"
+          if [ -n "$body" ]; then
+            notes="$body"$'\n\n'"$REPLACE_RECORD"
+          else
+            notes="$REPLACE_RECORD"
+          fi
+          gh release edit "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --notes "$notes"
