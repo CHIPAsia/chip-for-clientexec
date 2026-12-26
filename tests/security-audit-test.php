@@ -133,6 +133,10 @@ check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'settled purchase
 credit_with($p, array('purchase' => array('status' => 'refunded', 'refundable_amount' => 500)));
 check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'refunded purchase with remaining amount is refundable');
 
+credit_with($p, array('purchase' => array('status' => 'refunded', 'refundable_amount' => 0)));
+check(array() === $GLOBALS['refund_calls'], 'a repeated refund is refused before the gateway call once the gateway reports no refundable amount');
+check(null !== Plugin::$last->rejected && null === Plugin::$last->accepted, 'a repeated refund is recorded as rejected');
+
 CE_Lib::$logs = array();
 credit_with($p, array('result' => array('payment' => array('amount' => 100, 'fee_amount' => 0))));
 check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'requested amount is still sent on a gateway amount mismatch');
@@ -144,8 +148,20 @@ CE_Lib::$logs = array();
 credit_with($p, array('result' => array('payment' => array('amount' => 700, 'fee_amount' => 0))));
 check(($GLOBALS['refund_calls'][0]['amount'] ?? null) === 500, 'requested amount is still sent when the gateway reports more');
 check(1 === count($GLOBALS['refund_calls']), 'over-credit mismatch sends exactly one gateway request');
-check('7.00' === (Plugin::$last->accepted[0] ?? null), 'gateway-returned amount is what gets credited on an over-report mismatch');
+// Known gap (THREAT-MODEL S5 I3): the recorded amount is not bounded by the
+// request, so an over-reported amount is credited verbatim. A warning is logged
+// but nothing caps the credit. Update this assertion when PluginChip::credit
+// clamps the recorded amount to the requested refund.
+check('7.00' === (Plugin::$last->accepted[0] ?? null), 'known gap: over-reported gateway amount is credited verbatim');
 check(mismatch_warning_logged(), 'a gateway amount above the requested amount is logged as a warning');
+
+CE_Lib::$logs = array();
+credit_with($p, array('result' => array('payment' => array())));
+// Known gap (THREAT-MODEL S5 I3): a success response that omits payment.amount
+// records RM0.00 against the invoice. Update this assertion when PluginChip::credit
+// falls back to the requested refund amount.
+check('0.00' === (Plugin::$last->accepted[0] ?? null), 'known gap: success response without payment.amount records RM0.00');
+check(mismatch_warning_logged(), 'a success response without payment.amount is logged as a warning');
 
 $GLOBALS['refund_calls'] = array();
 $GLOBALS['stub_purchase'] = array('status' => 'paid', 'refundable_amount' => 1500);

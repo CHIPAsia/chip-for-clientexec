@@ -9,6 +9,11 @@ on:
         description: Existing release tag to rebuild plugins.zip for (for example 1.0.1)
         required: true
         type: string
+      allow_replace:
+        description: Replace a published plugins.zip whose bytes differ (workflow_dispatch only, never the release event)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -222,10 +227,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
           BUILD_ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+          ALLOW_REPLACE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_replace }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx 'plugins.zip'; then
+          # Capture the asset list before testing it: under `set -e` a failed `gh`
+          # lookup must abort the step. Piping straight into grep would turn a
+          # lookup error into the "nothing published yet" branch, and the upload
+          # below would then clobber a published plugins.zip.
+          assets="$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if ! grep -qx 'plugins.zip' <<< "$assets"; then
             echo "release $TAG_NAME has no published plugins.zip yet"
+            exit 0
+          fi
+          if [ "${ALLOW_REPLACE:-false}" = "true" ]; then
+            echo "::warning::replacing published plugins.zip for $TAG_NAME with sha256:$BUILD_ZIP_SHA256 (workflow_dispatch allow_replace)"
             exit 0
           fi
           published="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG_NAME" --jq '.assets[] | select(.name == "plugins.zip") | .digest // ""')"

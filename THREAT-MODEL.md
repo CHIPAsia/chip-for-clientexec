@@ -172,9 +172,10 @@ they have closed as not actionable.
     idempotency key, no local duplicate check and no per-transaction lock on this path, so the
     only bound is the gateway's reported `refundable_amount`.
   - I3 A refund is recorded as accepted only when the gateway response contains an `id` and
-    `status` equal to `success`, the recorded amount is the response's `payment.amount` (RM0.00
-    when the response omits it), and a response amount differing from the requested amount is
-    logged as a warning rather than blocking the refund, so a response above the request is
+    `status` equal to `success`; a response amount differing from the requested amount is only
+    logged as a warning, not blocked. Known gap (residual risk to A4/W5): the recorded amount is
+    the response's `payment.amount` and is not bounded by the admin-chosen refund, so a success
+    response that omits `payment.amount` records RM0.00 and a response above the request is
     credited as reported. Enforced: `PluginChip.php` `credit`.
   - I4 A rejected refund records `PaymentRejected` and leaves paid state unchanged. Enforced:
     `PluginChip.php` `credit`.
