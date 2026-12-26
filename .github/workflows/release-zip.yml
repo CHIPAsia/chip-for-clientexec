@@ -10,10 +10,13 @@ on:
         required: true
         type: string
       allow_replace:
-        description: Replace a published plugins.zip whose bytes differ (workflow_dispatch only, never the release event)
+        description: >-
+          Type the release tag name to confirm replacing a published plugins.zip
+          whose bytes differ (workflow_dispatch only, never the release event).
+          The replaced and new digests are recorded in the release notes.
         required: false
-        default: false
-        type: boolean
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -121,7 +124,9 @@ jobs:
                  dist/plugins/gateways/chip/.gitignore \
                  dist/plugins/gateways/chip/.gitattributes \
                  dist/plugins/gateways/chip/.vscode \
-                 dist/plugins/gateways/chip/THREAT-MODEL.md
+                 dist/plugins/gateways/chip/THREAT-MODEL.md \
+                 dist/plugins/gateways/chip/README.md \
+                 dist/plugins/gateways/chip/CHANGELOG.md
           for required in PluginChip.php PluginChipCallback.php callback.php class.chip.api.php assets/logo.svg; do
             test -f "dist/plugins/gateways/chip/$required"
           done
@@ -129,11 +134,14 @@ jobs:
             echo "::error::symlink in plugin package"
             exit 1
           fi
-          if [ -n "$(find dist/plugins/gateways/chip \( -name '.*' -o -name '*.zip' -o -name 'tests' -o -name 'THREAT-MODEL.md' \) -print)" ]; then
+          if [ -n "$(find dist/plugins/gateways/chip \( -name '.*' -o -name '*.zip' -o -name 'tests' -o -name 'THREAT-MODEL.md' -o -name 'README.md' -o -name 'CHANGELOG.md' \) -print)" ]; then
             echo "::error::unexpected development artifact in plugin package"
             exit 1
           fi
-          ( cd dist && zip -qry ../plugins.zip plugins )
+          # -X drops the uid/gid and extended-timestamp extra fields so rebuilding
+          # the same commit is as byte-stable as the toolchain allows; the publish
+          # step below still pins the exact digest and refuses a differing rebuild.
+          ( cd dist && zip -X -qry ../plugins.zip plugins )
           unzip -t plugins.zip
           unzip -l plugins.zip
           if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
@@ -226,8 +234,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
+          BUILD_SHA: ${{ needs.build.outputs.sha }}
           BUILD_ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
-          ALLOW_REPLACE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_replace }}
+          ALLOW_REPLACE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_replace || '' }}
         run: |
           set -euo pipefail
           # Capture the asset list before testing it: under `set -e` a failed `gh`
@@ -239,10 +248,6 @@ jobs:
             echo "release $TAG_NAME has no published plugins.zip yet"
             exit 0
           fi
-          if [ "${ALLOW_REPLACE:-false}" = "true" ]; then
-            echo "::warning::replacing published plugins.zip for $TAG_NAME with sha256:$BUILD_ZIP_SHA256 (workflow_dispatch allow_replace)"
-            exit 0
-          fi
           published="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG_NAME" --jq '.assets[] | select(.name == "plugins.zip") | .digest // ""')"
           if [ -z "$published" ] || [ "$published" = "null" ]; then
             # Older uploads carry no digest: hash the published asset itself.
@@ -251,11 +256,32 @@ jobs:
             published="sha256:$(sha256sum "$tmpdl/plugins.zip" | awk '{print $1}')"
             rm -rf "$tmpdl"
           fi
-          if [ "$published" != "sha256:$BUILD_ZIP_SHA256" ]; then
+          if [ "$published" = "sha256:$BUILD_ZIP_SHA256" ]; then
+            echo "published plugins.zip for $TAG_NAME already matches sha256:$BUILD_ZIP_SHA256"
+            exit 0
+          fi
+          if [ -z "${ALLOW_REPLACE:-}" ]; then
             echo "::error::release $TAG_NAME already publishes plugins.zip ($published); refusing to overwrite it with sha256:$BUILD_ZIP_SHA256 - cut a new version instead"
             exit 1
           fi
-          echo "published plugins.zip for $TAG_NAME already matches sha256:$BUILD_ZIP_SHA256"
+          # allow_replace is a deliberate, audited override: the operator has to
+          # type the tag name to confirm, and the replaced and new digests are
+          # written into the release notes and the step summary so anyone pinning
+          # this version can see that the bytes changed.
+          if [ "$ALLOW_REPLACE" != "$TAG_NAME" ]; then
+            echo "::error::allow_replace must be the release tag name ($TAG_NAME) to confirm replacing a published plugins.zip"
+            exit 1
+          fi
+          echo "::warning::replacing published plugins.zip for $TAG_NAME ($published) with sha256:$BUILD_ZIP_SHA256 from commit $BUILD_SHA"
+          echo "plugins.zip replaced: $published -> sha256:$BUILD_ZIP_SHA256 (commit $BUILD_SHA)" >> "$GITHUB_STEP_SUMMARY"
+          record="plugins.zip replaced by workflow_dispatch on $(date -u +%Y-%m-%dT%H:%M:%SZ): $published -> sha256:$BUILD_ZIP_SHA256 (commit $BUILD_SHA)"
+          body="$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""')"
+          if [ -n "$body" ]; then
+            notes="$body"$'\n\n'"$record"
+          else
+            notes="$record"
+          fi
+          gh release edit "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --notes "$notes"
 
       - name: Upload release asset
         env:

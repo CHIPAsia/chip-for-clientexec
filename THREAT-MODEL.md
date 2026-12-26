@@ -9,8 +9,10 @@ customer start a CHIP purchase from an invoice, marks the invoice paid from a si
 callback or a verified return redirect, and issues refunds from the billing admin.
 Each Clientexec install serves one merchant account and brand (assumed). The callback entry is
 reachable from the internet without authentication (assumed: no proxy or authenticator in front
-of the Clientexec host). Everything under `.vscode/` and `.gitignore` is tooling and does not
-ship; `README.md` and `assets/` are documentation and static images.
+of the Clientexec host). Everything under `.vscode/`, `.github/`, `tests/`, `.gitignore`,
+`.gitattributes` and `THREAT-MODEL.md` is tooling or review material and does not ship; `README.md` and
+`CHANGELOG.md` are repository documentation and `assets/` holds static images shipped with the plugin.
+Release distribution of the packaged plugin is surface S7.
 
 ## Principals
 - P1 Unauthenticated remote caller: anyone who can send HTTP requests to the plugin's public
@@ -46,8 +48,10 @@ ship; `README.md` and `assets/` are documentation and static images.
 - W4 Merchant secret key or account public key is exposed through settings, logs, redirects,
   or an unintended host. Where: S1, S4, S5, S6. Why: full control of the merchant's CHIP
   account. (assumed)
-- W5 A refund targets a transaction or amount not chosen by the billing admin, or a failed
-  refund is recorded as accepted. Where: S5. Why: money leaves the merchant account. (assumed)
+- W5 A refund targets a transaction or amount not chosen by the billing admin, a failed
+  refund is recorded as accepted, or published gateway code for a pinned version is swapped for
+  different bytes. Where: S5, S7. Why: money leaves the merchant account or runs code the
+  merchant did not review. (assumed)
 - W6 Customer profile data or invoice text reaches an outbound CHIP request or a log in a form
   that allows header, JSON, or log injection. Where: S1, S5. Why: tampering with gateway calls
   or billing logs. (assumed)
@@ -68,7 +72,8 @@ they have closed as not actionable.
 - V5 The repository has a standalone stub-based test suite (`tests/security-audit-test.php`)
   and CI workflow, but the tests do not run Clientexec core; findings are still validated by
   reading the named handlers and their callees. Claim test output only for the stubbed behavior
-  the test actually covers.
+  the test actually covers. Documented residual risks that the suite pins are asserted through
+  `known_gap()`, which emits a warning marker and is not reported as a plain pass.
 
 ## Surfaces
 ### S1 Checkout initiation
@@ -196,6 +201,37 @@ they have closed as not actionable.
     treat the call as failed. Enforced: `class.chip.api.php` `call`.
 - sinks: outbound HTTP with bearer credential; JSON encoding of caller-supplied purchase
   parameters; payment IDs interpolated into request paths.
+
+### S7 Release artifact distribution
+- paths: `.github/workflows/release-zip.yml`, the published `plugins.zip` release asset
+- reached by: P1, P4 (public GitHub release asset installed by merchants), P3 (release workflow run)
+- input: the release tag name, the tag's commit on `main`, the packaged plugin tree, and the
+  already-published `plugins.zip` for the same tag.
+- invariants:
+  - I1 An asset is built only for a tag whose commit is an ancestor of `main`, resolved through
+    `refs/tags/<tag>` rather than a short-name ref, and the upload job confirms the tag still
+    dereferences to the commit the build verified. Enforced: `release-zip.yml` `Verify tag commit
+    is on main`, `Verify downloaded artifact and tag provenance`.
+  - I2 The plugin tree is archived from the verified commit before any tag-controlled code runs
+    and promoted as an artifact into a separate write-token job that performs no checkout.
+    Enforced: `release-zip.yml` `Build and verify clean plugins zip`, `Upload verified plugins.zip
+    artifact`, `Download verified plugins.zip`.
+  - I3 Only shipped plugin files are packaged: CI, tests, editor files, `THREAT-MODEL.md`,
+    `README.md` and `CHANGELOG.md` are removed, and an artifact gate fails on any dotfile, zip,
+    `tests`, `THREAT-MODEL.md`, `README.md` or `CHANGELOG.md`. Enforced: `release-zip.yml` `Build
+    and verify clean plugins zip`.
+  - I4 Published bytes are pinned by digest: a re-run for a tag is accepted only when the archive
+    sha256 matches the published asset, and a differing rebuild is refused. Enforced:
+    `release-zip.yml` `Refuse to replace a different published plugins.zip`.
+  - I5 The I4 refusal can only be overridden by a `workflow_dispatch` where the operator types the
+    release tag name into `allow_replace`; the replaced digest, the new digest and the commit are
+    appended to the release notes and the step summary. Residual risk (A4/W5): the `upload` job
+    holds `contents: write` and no protected environment, so a maintainer can still republish
+    different gateway code under an already-published version; merchants who pin a version can run
+    code that differs from an earlier download of the same version, and the release notes are the
+    only record of the swap. Enforced: `release-zip.yml` `Refuse to replace a different published
+    plugins.zip`.
+- sinks: the `plugins.zip` asset on the GitHub release; release notes; workflow step summary.
 
 ## Global invariants
 - G1 No invoice is marked paid except from a CHIP purchase whose `status` is `paid`, observed
