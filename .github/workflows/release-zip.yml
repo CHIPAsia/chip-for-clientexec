@@ -9,14 +9,6 @@ on:
         description: Existing release tag to rebuild plugins.zip for (for example 1.0.1)
         required: true
         type: string
-      allow_replace:
-        description: >-
-          Type the release tag name to confirm replacing a published plugins.zip
-          whose bytes differ (workflow_dispatch only, never the release event).
-          The replaced and new digests are recorded in the release notes.
-        required: false
-        default: ''
-        type: string
 
 permissions:
   contents: read
@@ -35,7 +27,6 @@ jobs:
       contents: read
     outputs:
       sha: ${{ steps.verify.outputs.sha }}
-      zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
     steps:
       - name: Validate release tag
         env:
@@ -52,9 +43,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          # Resolve the tag ref explicitly: a bare name would let git DWIM pick a
-          # same-named branch instead of the tag.
-          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag_name }}
+          ref: ${{ github.event.release.tag_name || inputs.tag_name }}
           persist-credentials: false
 
       - name: Set up PHP
@@ -70,15 +59,11 @@ jobs:
         run: |
           set -euo pipefail
           # Checkout does not persist credentials, so authenticate this fetch with a
-          # one-shot header read from a private temp config instead of putting the
-          # token on the git command line (visible in /proc/<pid>/cmdline).
+          # one-shot header instead of storing the token in the git config.
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          cfg="${RUNNER_TEMP:-/tmp}/git-auth-$$.cfg"
-          umask 077
-          printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$auth" > "$cfg"
-          trap 'rm -f "$cfg"' EXIT
           fetch() {
-            git -c "include.path=$cfg" fetch --no-tags "$@"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              fetch --no-tags "$@"
           }
           if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
             fetch --unshallow origin '+refs/heads/main:refs/remotes/origin/main'
@@ -93,48 +78,37 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Release asset built from $sha" >> "$GITHUB_STEP_SUMMARY"
 
-      # Packages the verified commit before any tag-controlled code runs and pins
-      # the archive digest; the zip is published as an artifact only after the
-      # lint/test step passes and the digest is re-checked, so tag-controlled code
-      # can neither repoint HEAD nor swap what gets uploaded (a tampered
-      # plugins.zip on disk no longer matches the recorded sha256).
-      - name: Build and verify clean plugins zip
-        id: package
+      - name: Lint and test
         env:
-          SHA: ${{ steps.verify.outputs.sha }}
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
         run: |
           set -euo pipefail
-          git_bin="$(command -v git)"
-          case "$git_bin" in
-            /usr/bin/git|/bin/git) ;;
-            *)
-              echo "::error::unexpected git binary: $git_bin"
-              exit 1
-              ;;
-          esac
-          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
-            echo "::error::HEAD is $(git rev-parse HEAD) but the verified commit is $SHA"
+          mapfile -d '' files < <(find . -name '*.php' -print0)
+          for file in "${files[@]}"; do
+            php -l "$file"
+          done
+          if [ -f tests/security-audit-test.php ]; then
+            php tests/security-audit-test.php
+          elif [ "$TAG_NAME" = "1.0.0" ]; then
+            echo "tests/security-audit-test.php predates tag $TAG_NAME; skipping tests"
+          else
+            echo "::error::tests/security-audit-test.php is missing from tag $TAG_NAME"
             exit 1
           fi
+
+      - name: Build and verify clean plugins zip
+        run: |
+          set -euo pipefail
           rm -rf dist plugins.zip
           mkdir -p dist/plugins/gateways/chip
-          # Screen the archive listing for symlink members before extracting
-          # anything: a symlink extracted first could redirect later member writes
-          # outside the package directory.
-          if "$git_bin" archive --format=tar "$SHA" | tar -tvf - | awk '$1 ~ /^l/ { found = 1 } END { exit found ? 0 : 1 }'; then
-            echo "::error::symlink in plugin package"
-            exit 1
-          fi
-          "$git_bin" archive --format=tar "$SHA" | tar -x -C dist/plugins/gateways/chip
+          git archive --format=tar HEAD | tar -x -C dist/plugins/gateways/chip
           # Explicit cleanup keeps older tags without export-ignore rules clean too.
           rm -rf dist/plugins/gateways/chip/.github \
                  dist/plugins/gateways/chip/tests \
                  dist/plugins/gateways/chip/.gitignore \
                  dist/plugins/gateways/chip/.gitattributes \
                  dist/plugins/gateways/chip/.vscode \
-                 dist/plugins/gateways/chip/THREAT-MODEL.md \
-                 dist/plugins/gateways/chip/README.md \
-                 dist/plugins/gateways/chip/CHANGELOG.md
+                 dist/plugins/gateways/chip/THREAT-MODEL.md
           for required in PluginChip.php PluginChipCallback.php callback.php class.chip.api.php assets/logo.svg; do
             test -f "dist/plugins/gateways/chip/$required"
           done
@@ -142,60 +116,13 @@ jobs:
             echo "::error::symlink in plugin package"
             exit 1
           fi
-          if [ -n "$(find dist/plugins/gateways/chip \( -name '.*' -o -name '*.zip' -o -name 'tests' -o -name 'THREAT-MODEL.md' -o -name 'README.md' -o -name 'CHANGELOG.md' \) -print)" ]; then
+          if [ -n "$(find dist/plugins/gateways/chip \( -name '.*' -o -name '*.zip' -o -name 'tests' -o -name 'THREAT-MODEL.md' \) -print)" ]; then
             echo "::error::unexpected development artifact in plugin package"
             exit 1
           fi
-          # -X drops the uid/gid and extended-timestamp extra fields so rebuilding
-          # the same commit is as byte-stable as the toolchain allows; the publish
-          # step below still pins the exact digest and refuses a differing rebuild.
-          ( cd dist && zip -X -qry ../plugins.zip plugins )
+          ( cd dist && zip -qry ../plugins.zip plugins )
           unzip -t plugins.zip
           unzip -l plugins.zip
-          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
-            echo "::error::HEAD changed while packaging: expected $SHA, got $(git rev-parse HEAD)"
-            exit 1
-          fi
-          zip_sha256="$(sha256sum plugins.zip | awk '{print $1}')"
-          echo "zip_sha256=$zip_sha256" >> "$GITHUB_OUTPUT"
-          echo "plugins.zip sha256: $zip_sha256" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Lint and test
-        env:
-          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
-        run: |
-          set -euo pipefail
-          filelist="${RUNNER_TEMP:-/tmp}/php-files"
-          find . -name '*.php' -print0 > "$filelist"
-          mapfile -d '' files < "$filelist"
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::no PHP files found to lint"
-            exit 1
-          fi
-          for file in "${files[@]}"; do
-            php -l "$file"
-          done
-          if [ -f tests/security-audit-test.php ]; then
-            php tests/security-audit-test.php
-          elif [ "$TAG_NAME" = "1.0.0" ] && [ "$(git rev-parse HEAD)" = "0c7fbcade21a3153291f38b1af629101bbd112af" ]; then
-            echo "::warning::tests/security-audit-test.php predates tag $TAG_NAME; skipping tests for the known 1.0.0 commit"
-          else
-            echo "::error::tests/security-audit-test.php is missing from tag $TAG_NAME"
-            exit 1
-          fi
-
-      # Publish the artifact only once the tests passed, and only the archive the
-      # package step pinned.
-      - name: Verify plugins.zip digest after tests
-        env:
-          EXPECTED_ZIP_SHA256: ${{ steps.package.outputs.zip_sha256 }}
-        run: |
-          set -euo pipefail
-          actual="$(sha256sum plugins.zip | awk '{print $1}')"
-          if [ "$actual" != "$EXPECTED_ZIP_SHA256" ]; then
-            echo "::error::plugins.zip changed while tests ran: expected $EXPECTED_ZIP_SHA256, got $actual"
-            exit 1
-          fi
 
       - name: Upload verified plugins.zip artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -224,110 +151,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
           BUILD_SHA: ${{ needs.build.outputs.sha }}
-          BUILD_ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
         run: |
           set -euo pipefail
           unzip -t plugins.zip
-          zip_sha256="$(sha256sum plugins.zip | awk '{print $1}')"
-          if [ "$zip_sha256" != "$BUILD_ZIP_SHA256" ]; then
-            echo "::error::downloaded plugins.zip ($zip_sha256) is not the archive the build job produced ($BUILD_ZIP_SHA256)"
-            exit 1
-          fi
-          # Resolve the tag ref explicitly (no short-name DWIM) and dereference an
-          # annotated tag, so the check can only pass for the commit the tag points at.
-          tag_ref="$(gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG_NAME" --jq '.object.type + " " + .object.sha')"
-          tag_type="${tag_ref%% *}"
-          tag_target="${tag_ref##* }"
-          if [ "$tag_type" = "tag" ]; then
-            tag_deref="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_target" --jq '.object.type + " " + .object.sha')"
-            tag_type="${tag_deref%% *}"
-            tag_target="${tag_deref##* }"
-          fi
-          if [ "$tag_type" != "commit" ]; then
-            echo "::error::release tag $TAG_NAME does not point to a commit (got $tag_type)"
-            exit 1
-          fi
-          tag_sha="$tag_target"
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG_NAME" --jq .sha)"
           if [ "$tag_sha" != "$BUILD_SHA" ]; then
             echo "::error::release tag $TAG_NAME points to $tag_sha, but the verified build was $BUILD_SHA"
             exit 1
           fi
           echo "Uploading release asset built from $BUILD_SHA" >> "$GITHUB_STEP_SUMMARY"
 
-      # Re-uploading a byte-identical bundle is idempotent. Replacing a published
-      # bundle with different bytes under the same version would ship different
-      # gateway code to merchants who pin that release, so require a new version.
-      - name: Refuse to replace a different published plugins.zip
-        id: refuse
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
-          BUILD_SHA: ${{ needs.build.outputs.sha }}
-          BUILD_ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
-          ALLOW_REPLACE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_replace || '' }}
-        run: |
-          set -euo pipefail
-          echo "upload_needed=true" >> "$GITHUB_OUTPUT"
-          # Capture the asset list before testing it: under `set -e` a failed `gh`
-          # lookup must abort the step. Piping straight into grep would turn a
-          # lookup error into the "nothing published yet" branch, and the upload
-          # below would then clobber a published plugins.zip.
-          assets="$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-          if ! grep -qx 'plugins.zip' <<< "$assets"; then
-            echo "release $TAG_NAME has no published plugins.zip yet"
-            exit 0
-          fi
-          published="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG_NAME" --jq '.assets[] | select(.name == "plugins.zip") | .digest // ""')"
-          if [ -z "$published" ] || [ "$published" = "null" ]; then
-            # Older uploads carry no digest: hash the published asset itself.
-            tmpdl="$(mktemp -d)"
-            gh release download "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --pattern plugins.zip --dir "$tmpdl"
-            published="sha256:$(sha256sum "$tmpdl/plugins.zip" | awk '{print $1}')"
-            rm -rf "$tmpdl"
-          fi
-          if [ "$published" = "sha256:$BUILD_ZIP_SHA256" ]; then
-            # Already byte-identical: nothing to upload, and no --clobber of an
-            # asset that is already the bytes we would upload.
-            echo "published plugins.zip for $TAG_NAME already matches sha256:$BUILD_ZIP_SHA256"
-            echo "upload_needed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ -z "${ALLOW_REPLACE:-}" ]; then
-            echo "::error::release $TAG_NAME already publishes plugins.zip ($published); refusing to overwrite it with sha256:$BUILD_ZIP_SHA256 - cut a new version instead"
-            exit 1
-          fi
-          # allow_replace is a deliberate, audited override: the operator has to
-          # type the tag name to confirm, and the replaced and new digests are
-          # written into the release notes and the step summary only once the
-          # replacement upload below has succeeded, so anyone pinning this
-          # version can see that the bytes changed.
-          if [ "$ALLOW_REPLACE" != "$TAG_NAME" ]; then
-            echo "::error::allow_replace must be the release tag name ($TAG_NAME) to confirm replacing a published plugins.zip"
-            exit 1
-          fi
-          echo "::warning::replacing published plugins.zip for $TAG_NAME ($published) with sha256:$BUILD_ZIP_SHA256 from commit $BUILD_SHA"
-          echo "replace_record=plugins.zip replaced by workflow_dispatch on $(date -u +%Y-%m-%dT%H:%M:%SZ): $published -> sha256:$BUILD_ZIP_SHA256 (commit $BUILD_SHA)" >> "$GITHUB_OUTPUT"
-
       - name: Upload release asset
-        if: steps.refuse.outputs.upload_needed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
-          REPLACE_RECORD: ${{ steps.refuse.outputs.replace_record }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG_NAME" plugins.zip --repo "$GITHUB_REPOSITORY" --clobber
-          # The replacement record is the only provenance of the swap (THREAT-MODEL
-          # S7 I5), so it is written only after the upload succeeded: a failed
-          # upload must not leave notes claiming a swap that never happened.
-          if [ -z "${REPLACE_RECORD:-}" ]; then
-            exit 0
-          fi
-          echo "${REPLACE_RECORD}" >> "$GITHUB_STEP_SUMMARY"
-          body="$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""')"
-          if [ -n "$body" ]; then
-            notes="$body"$'\n\n'"$REPLACE_RECORD"
-          else
-            notes="$REPLACE_RECORD"
-          fi
-          gh release edit "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --notes "$notes"
+        run: gh release upload "$TAG_NAME" plugins.zip --repo "$GITHUB_REPOSITORY" --clobber

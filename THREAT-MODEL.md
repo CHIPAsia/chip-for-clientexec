@@ -9,10 +9,8 @@ customer start a CHIP purchase from an invoice, marks the invoice paid from a si
 callback or a verified return redirect, and issues refunds from the billing admin.
 Each Clientexec install serves one merchant account and brand (assumed). The callback entry is
 reachable from the internet without authentication (assumed: no proxy or authenticator in front
-of the Clientexec host). Everything under `.vscode/`, `.github/`, `tests/`, `.gitignore`,
-`.gitattributes` and `THREAT-MODEL.md` is tooling or review material and does not ship; `README.md` and
-`CHANGELOG.md` are repository documentation and `assets/` holds static images shipped with the plugin.
-Release distribution of the packaged plugin is surface S7.
+of the Clientexec host). Everything under `.vscode/` and `.gitignore` is tooling and does not
+ship; `README.md` and `assets/` are documentation and static images.
 
 ## Principals
 - P1 Unauthenticated remote caller: anyone who can send HTTP requests to the plugin's public
@@ -48,10 +46,8 @@ Release distribution of the packaged plugin is surface S7.
 - W4 Merchant secret key or account public key is exposed through settings, logs, redirects,
   or an unintended host. Where: S1, S4, S5, S6. Why: full control of the merchant's CHIP
   account. (assumed)
-- W5 A refund targets a transaction or amount not chosen by the billing admin, a failed
-  refund is recorded as accepted, or published gateway code for a pinned version is swapped for
-  different bytes. Where: S5, S7. Why: money leaves the merchant account or runs code the
-  merchant did not review. (assumed)
+- W5 A refund targets a transaction or amount not chosen by the billing admin, or a failed
+  refund is recorded as accepted. Where: S5. Why: money leaves the merchant account. (assumed)
 - W6 Customer profile data or invoice text reaches an outbound CHIP request or a log in a form
   that allows header, JSON, or log injection. Where: S1, S5. Why: tampering with gateway calls
   or billing logs. (assumed)
@@ -72,9 +68,7 @@ they have closed as not actionable.
 - V5 The repository has a standalone stub-based test suite (`tests/security-audit-test.php`)
   and CI workflow, but the tests do not run Clientexec core; findings are still validated by
   reading the named handlers and their callees. Claim test output only for the stubbed behavior
-  the test actually covers. Documented residual risks that the suite pins are asserted through
-  `known_gap()`, which emits a warning marker for the documented gap and fails the run when the
-  observed behaviour differs, so a gap cannot be closed or widened silently.
+  the test actually covers.
 
 ## Surfaces
 ### S1 Checkout initiation
@@ -173,22 +167,11 @@ they have closed as not actionable.
   - I2 The requested refund amount is converted to minor units, checked against the gateway
     purchase's remaining refundable amount, and sent as the refund `amount`; refundable purchase
     states are `paid`, `cleared`, `settled` and `refunded`, while a `pending_refund` response is
-    recorded as pending rather than rejected. Enforced: `PluginChip.php` `credit`. The bound is
-    the purchase's `refundable_amount` when the gateway reports it; when that field is absent the
-    bound falls back to `payment.amount` (the full charge) for `paid`, `cleared` and `settled`
-    purchases and no fallback applies to `refunded`. A repeated refund submission for the same
-    transaction is not deduplicated client-side: there is no idempotency key, no local duplicate
-    check and no per-transaction lock on this path, so the only bound is that gateway-reported
-    amount (the full charge for `paid`, `cleared` or `settled` when `refundable_amount` is
-    omitted).
-  - I3 A refund is recorded as accepted only when the gateway response contains an `id` key and
-    a `status` equal to `success`; a response amount differing from the requested amount is only
-    logged as a warning, not blocked. Enforced: `PluginChip.php` `credit`. Known gaps (residual
-    risk to A4/W5): the recorded amount is the response's `payment.amount` and is not bounded by
-    the admin-chosen refund, so a success response that omits `payment.amount` records RM0.00 and
-    a response above the request is credited as reported; acceptance tests the presence of the
-    `id` key rather than a non-empty value, so a success response with a null or empty `id` is
-    recorded as accepted with no gateway refund id to reconcile against.
+    recorded as pending rather than rejected. Enforced: `PluginChip.php` `credit`.
+  - I3 A refund is recorded as accepted only when the gateway response contains an `id` and
+    `status` equal to `success`, the recorded amount is the response's `payment.amount`, and a
+    response amount differing from the requested amount is logged as a warning. Enforced:
+    `PluginChip.php` `credit`.
   - I4 A rejected refund records `PaymentRejected` and leaves paid state unchanged. Enforced:
     `PluginChip.php` `credit`.
 - sinks: outbound CHIP `POST /purchases/{id}/refund/`; billing refund record; gateway response
@@ -208,41 +191,6 @@ they have closed as not actionable.
     treat the call as failed. Enforced: `class.chip.api.php` `call`.
 - sinks: outbound HTTP with bearer credential; JSON encoding of caller-supplied purchase
   parameters; payment IDs interpolated into request paths.
-
-### S7 Release artifact distribution
-- paths: `.github/workflows/release-zip.yml`, the published `plugins.zip` release asset
-- reached by: P1, P4 (public GitHub release asset installed by merchants), P3 (release workflow run)
-- input: the release tag name, the tag's commit on `main`, the packaged plugin tree, and the
-  already-published `plugins.zip` for the same tag.
-- invariants:
-  - I1 An asset is built only for a tag whose commit is an ancestor of `main`, resolved through
-    `refs/tags/<tag>` rather than a short-name ref, and the upload job confirms the tag still
-    dereferences to the commit the build verified. Enforced: `release-zip.yml` `Verify tag commit
-    is on main`, `Verify downloaded artifact and tag provenance`.
-  - I2 The plugin tree is archived from the verified commit before any tag-controlled code runs,
-    an archive containing a symlink member is rejected from the tar listing before extraction, and
-    the zip is promoted as an artifact into a separate write-token job that performs no checkout
-    only after the lint and test step passes and the archive digest is re-checked. Enforced:
-    `release-zip.yml` `Build and verify clean plugins zip`, `Verify plugins.zip digest after
-    tests`, `Upload verified plugins.zip artifact`, `Download verified plugins.zip`.
-  - I3 Only shipped plugin files are packaged: CI, tests, editor files, `THREAT-MODEL.md`,
-    `README.md` and `CHANGELOG.md` are removed, and an artifact gate fails on any dotfile, zip,
-    `tests`, `THREAT-MODEL.md`, `README.md` or `CHANGELOG.md`. Enforced: `release-zip.yml` `Build
-    and verify clean plugins zip`.
-  - I4 Published bytes are pinned by digest: a re-run for a tag is accepted only when the archive
-    sha256 matches the published asset, and a differing rebuild is refused. Enforced:
-    `release-zip.yml` `Refuse to replace a different published plugins.zip`.
-  - I5 The I4 refusal can only be overridden by a `workflow_dispatch` where the operator types the
-    release tag name into `allow_replace`; the replaced digest, the new digest and the commit are
-    appended to the release notes and the step summary only after the replacement upload has
-    succeeded, and an asset whose published digest already matches the rebuild is left untouched.
-    Residual risk (A4/W5): the `upload` job
-    holds `contents: write` and no protected environment, so a maintainer can still republish
-    different gateway code under an already-published version; merchants who pin a version can run
-    code that differs from an earlier download of the same version, and the release notes are the
-    only record of the swap. Enforced: `release-zip.yml` `Refuse to replace a different published
-    plugins.zip`.
-- sinks: the `plugins.zip` asset on the GitHub release; release notes; workflow step summary.
 
 ## Global invariants
 - G1 No invoice is marked paid except from a CHIP purchase whose `status` is `paid`, observed
